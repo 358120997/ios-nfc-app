@@ -378,17 +378,9 @@ static void NFCPrivCallback(void *context, const char *name,
         }
         PrivLog([NSString stringWithFormat:@"----- NFDriverOpen 机器码 dump 12KB（每行32字节）-----\n%@", hex]);
     }
-    // 3) NFDriverGetControllerInfo（硬件在位探测）
+    // 3) GetControllerInfo 在部分上下文会闪退，暂不调用，只记录符号
     void *pCI = dlsym(_hPN548, "NFDriverGetControllerInfo");
-    if (pCI) {
-        uint32_t buf[8]; memset(buf, 0, sizeof(buf));
-        uint32_t (*f)(uint32_t *) = (uint32_t (*)(uint32_t *))pCI;
-        uint32_t r = f(buf);
-        PrivLog([NSString stringWithFormat:@"GetControllerInfo r=%u buf=%u %u %u %u %u",
-                 r, buf[0], buf[1], buf[2], buf[3], buf[4]]);
-    } else {
-        PrivLog(@"GetControllerInfo 符号缺失");
-    }
+    PrivLog([NSString stringWithFormat:@"GetControllerInfo 符号=%p（本轮跳过调用）", pCI]);
     PrivLog(@"===== 诊断结束 =====");
 }
 

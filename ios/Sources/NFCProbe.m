@@ -5,7 +5,11 @@
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
-#import <sys/codesign.h>
+// iOS SDK 无 <sys/codesign.h>，直接声明 libSystem 导出的 csops
+#ifndef CS_OPS_STATUS
+#define CS_OPS_STATUS 0
+#endif
+extern int csops(pid_t pid, unsigned int cmds, void *useraddr, size_t usersize);
 #import <unistd.h>
 
 static BOOL fileExists(NSString *p) {

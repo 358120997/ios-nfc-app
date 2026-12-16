@@ -188,3 +188,27 @@
 **MVP 诊断目的**：判定"UID 型 vs MIFARE 扇区加密"门禁读卡器的第一步——
 - 能读到 NDEF 状态（读/写/只读）+ UID → 大概率 UID 型/UL 型，模拟可行
 - 标签完全不被检测或 NDEF 不支持 → MIFARE Classic，需走越狱私有栈（Aemulo 式）
+
+---
+
+## G. 云构建结果（2026-12-16）
+
+**状态：构建成功，包级校验通过，未装机验证。**
+
+| 项目 | 值 |
+|---|---|
+| 仓库 | github.com/358120997/ios-nfc-app（公开） |
+| 成功 run | 49715175581（commit 9b2cf89） |
+| 产物 | `outputs/NFCApp.ipa`（113,301 字节） |
+| sha256 | c1d95aff0c59adeedf190c4135dad0c4e1bf8ffa3c6dc9f1807974f943d2635a |
+| 包内校验 | Info.plist 关键键全过（UIFileSharingEnabled / ATS / CFBundleIconName=AppIcon / MinimumOSVersion=14.0）；Assets.car 104,735 B；AppIcon PNG；arm64 Mach-O 二进制 88,272 B |
+
+**构建过程中修复的问题（已入库）**：
+1. skill `build_ios.sh` 校验脚本 bug：`has_icon` 表达式未定义变量 + 多余右括号 → 必然 SyntaxError，已修复（桌面原件 + 两处安装副本 + 项目 tools/ 副本）。
+2. xcodegen `resources:` 键被忽略 → Assets.xcassets 移入 `sources:`。
+3. CoreNFC API 三处错误：`NFCNDEFTag` 是协议（改用 `id<NFCNDEFTag>`）、轮询方法是 `beginSession`（非 beginPolling）、`readNDEFWithCompletionHandler:` 只有 2 参。
+4. AppIcon `Contents.json` 单尺寸 universal 条目缺 `filename` → actool 报 "unassigned child" 不产出 Assets.car → 补 filename 后通过。
+
+**迭代史**：run 49710269356 排队 15 分钟被取消（macOS 池瞬时枯竭，重发即可）→ 49712793835 编译错误 → 49714140287 编译/归档/打包成功但图标校验失败 → 49715175581 全绿。
+
+**签名形态**：无描述文件，ldid ad-hoc 签名（TrollStore 风格）。iOS 17.1 RootHide 无 TrollStore，装机需 Theos deb 或 AltStore/Sideloadly/爱思助手 重签。

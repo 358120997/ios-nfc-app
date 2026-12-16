@@ -8,6 +8,9 @@
 #import <string.h>
 #import <sys/mman.h>
 #import <mach/mach.h>
+#import <signal.h>
+#import <sys/ucontext.h>
+#import <unistd.h>
 #import <IOKit/IOKitLib.h>
 
 // ---------------------------------------------------------------------------
@@ -57,6 +60,61 @@ static NSString *ColonHex(NSString *rawHex) {
         [s appendString:[rawHex substringWithRange:NSMakeRange(i, 2)]];
     }
     return s;
+}
+
+// ---------------------------------------------------------------------------
+// diag9：崩溃取证——信号处理器把 sig/si_addr/far/esr/pc 直接写进 nfc_crash.txt。
+// 只用 open/write/close（异步信号安全），不依赖 NSString/锁。
+// 判读：pc 落在补丁页区间且 far==pc → 取指故障（页丢执行权限）；
+//       far!=pc → 数据访问故障（写坏了别的东西）。
+// ---------------------------------------------------------------------------
+static char gCrashLogPath[512];
+static uint64_t gCrashFnOpen = 0, gCrashPageLo = 0, gCrashPageHi = 0;
+
+static void NFCPCrashHandler(int sig, siginfo_t *si, void *ucp) {
+    ucontext_t *uc = (ucontext_t *)ucp;
+    uint64_t far = (uint64_t)uc->uc_mcontext.__es.__far;
+    uint64_t esr = (uint64_t)uc->uc_mcontext.__es.__esr;
+    uint64_t exc = (uint64_t)uc->uc_mcontext.__es.__exception;
+#if defined(__DARWIN_OPAQUE_ARM_THREAD_STATE64)
+    uint64_t pc = (uint64_t)(uintptr_t)uc->uc_mcontext.__ss.__opaque_pc;
+    uint64_t lr = (uint64_t)(uintptr_t)uc->uc_mcontext.__ss.__opaque_lr;
+    uint64_t sp = (uint64_t)(uintptr_t)uc->uc_mcontext.__ss.__opaque_sp;
+#else
+    uint64_t pc = uc->uc_mcontext.__ss.__pc;
+    uint64_t lr = uc->uc_mcontext.__ss.__lr;
+    uint64_t sp = uc->uc_mcontext.__ss.__sp;
+#endif
+    int inPage = (gCrashPageLo != 0 && pc >= gCrashPageLo && pc < gCrashPageHi);
+    char buf[384];
+    int n = snprintf(buf, sizeof(buf),
+        "[crash] sig=%d code=%d si_addr=%#llx far=%#llx esr=%#llx ec=%#llx exc=%llu "
+        "pc=%#llx lr=%#llx sp=%#llx fnOpen=%#llx pcInPatchPage=%d off=%#llx\n",
+        sig, si->si_code,
+        (unsigned long long)(uint64_t)(uintptr_t)si->si_addr,
+        (unsigned long long)far, (unsigned long long)esr,
+        (unsigned long long)(esr >> 26), (unsigned long long)exc,
+        (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)sp,
+        (unsigned long long)gCrashFnOpen, inPage,
+        (unsigned long long)(inPage ? (pc - gCrashPageLo) : 0));
+    int fd = open(gCrashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) { ssize_t wr = write(fd, buf, (size_t)n); (void)wr; close(fd); }
+    _exit(70);
+}
+
+static void InstallCrashLogger(void) {
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                    NSUserDomainMask, YES) firstObject];
+    snprintf(gCrashLogPath, sizeof(gCrashLogPath), "%s/nfc_crash.txt",
+             [docs UTF8String]);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = NFCPCrashHandler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
 }
 
 // ---------------------------------------------------------------------------
@@ -130,9 +188,12 @@ static void PatchOpenSaveStatus(uintptr_t fnOpen, uintptr_t errAddr) {
     // iOS 17.1 库 __TEXT 页 mprotect 被拒 EACCES；
     // vm_protect + VM_PROT_COPY 让该页变为私有的写时复制副本，绕开签名页限制。
     vm_address_t vaddr = (vm_address_t)page;
+    // 关键修正（diag9）：必须显式带 VM_PROT_EXECUTE——若 XNU 按字面给 COW 副本设权限，
+    // 缺 EXECUTE 会让整页失去可执行性，进入本页第一条指令即取指故障
+    //（diag7/8 连续两轮「首次 Open 零日志」闪退的疑因）。
     kern_return_t kr = vm_protect(mach_task_self(), vaddr, 0x8000, FALSE,
-                                  VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    PrivLog([NSString stringWithFormat:@"vm_protect(COPY) kr=%d %s",
+                                  VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+    PrivLog([NSString stringWithFormat:@"vm_protect(RWX+COPY) kr=%d %s",
              kr, mach_error_string(kr) ? mach_error_string(kr) : "?"]);
     if (kr != KERN_SUCCESS) {
         kr = vm_protect(mach_task_self(), vaddr, 0x8000, FALSE,
@@ -327,6 +388,7 @@ static void NFCPrivCallback(void *context, const char *name,
 }
 
 - (void)bootDriver {
+    InstallCrashLogger();
     _hPN548 = dlopen("libPN548_API.dylib", RTLD_NOW | RTLD_GLOBAL);
     if (!_hPN548) _hPN548 = dlopen("/usr/lib/libPN548_API.dylib", RTLD_NOW | RTLD_GLOBAL);
     _hNfShared = dlopen("libnfshared.dylib", RTLD_NOW | RTLD_GLOBAL);
@@ -348,6 +410,12 @@ static void NFCPrivCallback(void *context, const char *name,
     _fnRestartDiscovery = (PFN_NFRestartDiscovery)dlsym(_hPN548, "NFDriverRestartDiscovery");
     PrivLog([NSString stringWithFormat:@"dlsym Open=%p SetCallback=%p LoadStack=%p Connect=%p GetMiFareInfo=%p",
              fnOpen, fnSetCb, fnLoad, _fnConnect, _fnGetMiFareInfo]);
+    gCrashFnOpen = (uint64_t)(uintptr_t)fnOpen;
+    gCrashPageLo = ((uint64_t)fnOpen + 0x5B4) & ~0x3FFFULL;
+    gCrashPageHi = gCrashPageLo + 0x8000;
+    PrivLog([NSString stringWithFormat:@"取证基线 fnOpen=%#llx 补丁页=%#llx..%#llx",
+             (unsigned long long)gCrashFnOpen, (unsigned long long)gCrashPageLo,
+             (unsigned long long)gCrashPageHi]);
     if (!fnOpen || !fnSetCb || !fnLoad) {
         _running = NO;
         [self status:@"私有栈符号缺失"];

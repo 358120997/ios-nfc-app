@@ -353,17 +353,6 @@ static void NFCPrivCallback(void *context, const char *name,
             PrivLog([NSString stringWithFormat:@"nfc_err 指针内容=%s", s]);
         }
     }
-    // 3) NFDriverGetControllerInfo（硬件在位探测）
-    void *pCI = dlsym(_hPN548, "NFDriverGetControllerInfo");
-    if (pCI) {
-        uint32_t buf[8]; memset(buf, 0, sizeof(buf));
-        uint32_t (*f)(uint32_t *) = (uint32_t (*)(uint32_t *))pCI;
-        uint32_t r = f(buf);
-        PrivLog([NSString stringWithFormat:@"GetControllerInfo r=%u buf=%u %u %u %u %u",
-                 r, buf[0], buf[1], buf[2], buf[3], buf[4]]);
-    } else {
-        PrivLog(@"GetControllerInfo 符号缺失");
-    }
     // 4) dump NFDriverOpen 实现前 2048 字节机器码
     if (fnOpen) {
         const uint8_t *code = (const uint8_t *)fnOpen;
@@ -374,6 +363,17 @@ static void NFCPrivCallback(void *context, const char *name,
             [hex appendString:@"\n"];
         }
         PrivLog([NSString stringWithFormat:@"----- NFDriverOpen 机器码 dump（每行32字节）-----\n%@", hex]);
+    }
+    // 3) NFDriverGetControllerInfo（硬件在位探测）
+    void *pCI = dlsym(_hPN548, "NFDriverGetControllerInfo");
+    if (pCI) {
+        uint32_t buf[8]; memset(buf, 0, sizeof(buf));
+        uint32_t (*f)(uint32_t *) = (uint32_t (*)(uint32_t *))pCI;
+        uint32_t r = f(buf);
+        PrivLog([NSString stringWithFormat:@"GetControllerInfo r=%u buf=%u %u %u %u %u",
+                 r, buf[0], buf[1], buf[2], buf[3], buf[4]]);
+    } else {
+        PrivLog(@"GetControllerInfo 符号缺失");
     }
     PrivLog(@"===== 诊断结束 =====");
 }

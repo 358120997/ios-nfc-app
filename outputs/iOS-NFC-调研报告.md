@@ -212,3 +212,33 @@
 **迭代史**：run 49710269356 排队 15 分钟被取消（macOS 池瞬时枯竭，重发即可）→ 49712793835 编译错误 → 49714140287 编译/归档/打包成功但图标校验失败 → 49715175581 全绿。
 
 **签名形态**：无描述文件，ldid ad-hoc 签名（TrollStore 风格）。iOS 17.1 RootHide 无 TrollStore，装机需 Theos deb 或 AltStore/Sideloadly/爱思助手 重签。
+
+---
+
+## H. 第二轮决策：UID 型确认 + App 形态升级（2026-12-16）
+
+**用户实测确认**：截图 App（巨魔环境 NFC 模拟）扫描门禁卡得 UID `80:42:BB:24`、
+技术 NFC_RF_TECHNOLOGY_A、类型 NFC Type 2 (ISO 14443-3A)；用户判定 UID 型、无加密。
+
+**技术含义**：模拟端只需复刻 NFC-A 防冲突层 + Type 2 应答（UID 字节正确即可），
+无需 MIFARE Classic 扇区密钥运算 → 第二阶段难度由"高"降为"中"。
+
+**公开 API 新核实（iPhoneOS17.1 SDK CoreNFC 头文件）**：
+- `NFCTag.type`（NFCTagType：ISO15693=1 / FeliCa=2 / ISO7816Compatible=3 / MiFare=4）
+- `asNFCMiFareTag` → `NFCMiFareTag.identifier`（UID）+ `mifareFamily`
+  （Unknown=1 / Ultralight=2=Type 2 / Plus=3 / DESFire=4）
+- `asNFCISO7816Tag` → `NFCISO7816Tag.identifier`
+- 结论：UID 与 Type 2 判定**无需私有 API**，MVP 扫描版即可给出截图同款字段。
+
+**App 升级（commit bb28a62）**：
+- 主界面：扫描按钮 + 收藏列表（Documents/cards.plist，Files App 可见）+ 环境探测按钮
+- 标签详情页：标识符/名称/来源/创建于/技术/类型/NDEF/原始类名/UID（连续），
+  按钮：收藏 / 模拟（第二阶段占位）/ 删除 —— 对齐截图"标签详情"形态
+- 环境探测（无需 SSH）：/var/jb 线索、LaunchDaemons、越狱插件列表、
+  dyld 中 NFC 镜像、objc runtime 中 NFC*/Emul* 类、候选守护进程存在性 →
+  写 Documents/NFC环境探测.txt + 弹窗摘要
+- 全中文 UI 与注释（用户要求输出必须中文）
+
+**设备连通性**：iPhone = 192.168.0.121（路由器 DHCP 租约 ca:6e:72:f3:86:18），
+锁屏休眠时 Windows 侧 ping/TCP 全静默属正常；用户确认**未装 OpenSSH**。
+第二阶段（daemon 安装 + 私有栈探测 + 真机日志）必须 SSH；扫描版装机不需要。

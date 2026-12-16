@@ -33,10 +33,12 @@ static NSArray<NSString *> *listDir(NSString *p) {
                           @"/var/jb/usr/libexec"]) {
         add([NSString stringWithFormat:@"%@ -> %@", p, fileExists(p) ? @"存在" : @"不存在"]);
     }
+    NSArray<NSString *> *launchDaemons = listDir(@"/var/jb/Library/LaunchDaemons");
     add([NSString stringWithFormat:@"LaunchDaemons: %@",
-         [listDir(@"/var/jb/Library/LaunchDaemons") componentsJoinedByString:@", "]]);
+         [launchDaemons componentsJoinedByString:@", "]]);
+    NSArray<NSString *> *tweaks = listDir(@"/var/jb/Library/MobileSubstrate/DynamicLibraries");
     add([NSString stringWithFormat:@"越狱插件(DynamicLibraries): %@",
-         [listDir(@"/var/jb/Library/MobileSubstrate/DynamicLibraries") componentsJoinedByString:@", "]]);
+         [tweaks componentsJoinedByString:@", "]]);
 
     add(@"== NFC 相关镜像（dyld）==");
     int count = _dyld_image_count();
@@ -85,9 +87,10 @@ static NSArray<NSString *> *listDir(NSString *p) {
 
     NSUInteger sumCap = MIN(lines.count, (NSUInteger)30);
     if (summaryOut) {
+        NSArray<NSString *> *head = [lines subarrayWithRange:NSMakeRange(0, sumCap)];
+        NSString *joined = [head componentsJoinedByString:@"\n"];
         *summaryOut = [NSString stringWithFormat:@"%@\n…… 完整报告: Files App → NFCApp → %@",
-                       [lines subarrayWithRange:NSMakeRange(0, sumCap)] componentsJoinedByString:@"\n"],
-                       outPath.lastPathComponent];
+                       joined, outPath.lastPathComponent];
     }
     return outPath;
 }

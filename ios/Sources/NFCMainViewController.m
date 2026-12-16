@@ -13,10 +13,15 @@ static void NFCAppendSessionLog(NSString *line) {
     NSString *body = [NSString stringWithContentsOfFile:path
                                                encoding:NSUTF8StringEncoding
                                                   error:nil] ?: @"";
-    [body writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSString *next = body.length
         ? [body stringByAppendingFormat:@"\n%@ %@", stamp, line]
         : [NSString stringWithFormat:@"%@ %@", stamp, line];
+    // 截断保留最近 500 行，避免诊断日志无界增长
+    NSArray<NSString *> *allLines = [next componentsSeparatedByString:@"\n"];
+    if (allLines.count > 500) {
+        next = [[allLines subarrayWithRange:NSMakeRange(allLines.count - 500, 500)]
+                componentsJoinedByString:@"\n"];
+    }
     [next writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 static NSString *NFCFormatHex(NSData *data, BOOL colon) {
@@ -42,6 +47,7 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) NFCTagReaderSession *session;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastDetectAt;
 @property (nonatomic, copy) NSString *presentingUid;
 @end
 
@@ -140,7 +146,17 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
     self.statusLabel.text = [NSString stringWithFormat:@"检测到 %lu 张标签，正在解析……",
                              (unsigned long)tags.count];
     for (id<NFCTag> tag in tags) {
-        [self logTagDiagnostic:tag];
+        // 节流：同一张卡 2 秒内重复进场景视为同一次检出
+        NSString *uidKey = [self logTagDiagnostic:tag];
+        NSDate *now = [NSDate date];
+        NSDate *last = uidKey.length ? self.lastDetectAt[uidKey] : nil;
+        if (last && [now timeIntervalSinceDate:last] < 2.0) {
+            NFCAppendSessionLog([NSString stringWithFormat:@"throttled duplicate uid=%@", uidKey]);
+            continue;
+        }
+        if (uidKey.length) {
+            self.lastDetectAt[uidKey] = now;
+        }
         [self cardFromTag:tag completion:^(NFCCard *card) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.presentingUid && [self.presentingUid isEqualToString:card.uidRawHex]) {
@@ -159,10 +175,7 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
                 // 1 秒后恢复轮询，便于连续扫下一张卡
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
-                    id s2 = self.session;
-                    if ([s2 respondsToSelector:@selector(restartPolling)]) {
-                        [s2 performSelector:@selector(restartPolling)];
-                    }
+                    [self.session restartPolling];
                 });
             });
         }];
@@ -185,9 +198,16 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
 
 #pragma mark - 标签诊断日志
 
-- (void)logTagDiagnostic:(id<NFCTag>)tag {
+- (NSMutableDictionary<NSString *, NSDate *> *)lastDetectAt {
+    if (!_lastDetectAt) {
+        _lastDetectAt = [NSMutableDictionary dictionary];
+    }
+    return _lastDetectAt;
+}
+
+- (nullable NSString *)logTagDiagnostic:(id<NFCTag>)tag {
     NSString *cls = NSStringFromClass([tag class]);
-    NSString *uid = @"(nil)";
+    NSString *uid = nil;
     NSString *extra = @"";
     if ([tag respondsToSelector:@selector(asNFCMiFareTag)]) {
         id<NFCMiFareTag> mf = [tag asNFCMiFareTag];
@@ -196,20 +216,21 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
             extra = [NSString stringWithFormat:@" family=%ld", (long)mf.mifareFamily];
         }
     }
-    if ([uid isEqualToString:@"(nil)"] && [tag respondsToSelector:@selector(asNFCISO7816Tag)]) {
+    if (!uid && [tag respondsToSelector:@selector(asNFCISO7816Tag)]) {
         id<NFCISO7816Tag> iso = [tag asNFCISO7816Tag];
         if (iso) {
             uid = NFCFormatHex(iso.identifier, YES);
         }
     }
-    if ([uid isEqualToString:@"(nil)"] && [tag respondsToSelector:@selector(asNFCISO15693Tag)]) {
+    if (!uid && [tag respondsToSelector:@selector(asNFCISO15693Tag)]) {
         id<NFCISO15693Tag> iso15 = [tag asNFCISO15693Tag];
         if (iso15) {
             uid = NFCFormatHex(iso15.identifier, YES);
         }
     }
     NFCAppendSessionLog([NSString stringWithFormat:@"detectTag class=%@ type=%ld uid=%@%@",
-                         cls, (long)tag.type, uid, extra]);
+                         cls, (long)tag.type, uid ?: @"(nil)", extra]);
+    return uid;
 }
 
 #pragma mark - 标签解析（公开 API：UID / 技术 / 类型）

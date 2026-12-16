@@ -56,13 +56,29 @@ xcodebuild \
 
 test -d "$APP" || { echo "构建产物缺失: $APP" >&2; exit 1; }
 
-echo "==> entitlements / ad-hoc 预签"
-if command -v ldid >/dev/null 2>&1; then
-  ldid -S"$IOS_DIR/Resources/entitlements.plist" "$APP"
+echo "==> entitlements / ad-hoc 预签（codesign 优先）"
+# 根因教训（2026-12-16）：ldid 的 ad-hoc entitlement blob 在 TrollStore+RootHide
+# 链路下运行时读不到（NFCError code=2 Missing required entitlement，会话秒死）。
+# codesign 官方 ad-hoc 签名的 entitlements 通道最可靠：优先 codesign，ldid 兜底。
+MAIN_BIN="$APP/NFCApp"
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --sign - \
+    --entitlements "$IOS_DIR/Resources/entitlements.plist" \
+    --identifier com.wangfei.iosnfc.nfcapp \
+    "$MAIN_BIN"
 else
-  echo "  未找到 ldid，改用 codesign ad-hoc（TrollStore 安装时会重新处理签名）"
-  codesign --force --sign - --entitlements "$IOS_DIR/Resources/entitlements.plist" \
-    --preserve-metadata=identifier,requirements "$APP" || true
+  echo "  未找到 codesign，回退 ldid"
+  ldid -S"$IOS_DIR/Resources/entitlements.plist" "$MAIN_BIN"
+fi
+
+echo "==> 校验 entitlements 已进签名"
+if command -v codesign >/dev/null 2>&1; then
+  ENT_XML="$(codesign -d --entitlements - "$MAIN_BIN" 2>/dev/null || true)"
+  printf '%s' "$ENT_XML" | grep -q "com.apple.developer.nfc.readersession.formats" \
+    || { echo "entitlement 校验失败：签名缺 formats 键" >&2; exit 1; }
+  printf '%s' "$ENT_XML" | grep -q "<string>TAG</string>" \
+    || { echo "entitlement 校验失败：formats 缺 TAG" >&2; exit 1; }
+  echo "  entitlement 校验 OK"
 fi
 
 echo "==> 写入最终 Info.plist"

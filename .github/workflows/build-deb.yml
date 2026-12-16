@@ -1,0 +1,72 @@
+name: Build Rootless deb
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_run_id:
+        description: 'build-ipa run id（留空则取最近一次成功）'
+        required: false
+        default: ''
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve ipa run id
+        id: rid
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_ID: ${{ inputs.ipa_run_id }}
+        run: |
+          set -e
+          if [ -n "$INPUT_ID" ]; then
+            echo "id=$INPUT_ID" >> "$GITHUB_OUTPUT"
+          else
+            id=$(gh api "repos/${{ github.repository }}/actions/workflows/build-ipa.yml/runs?per_page=10" \
+              --jq '[.workflow_runs[] | select(.conclusion=="success")][0].id')
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download IPA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          url=$(gh api "repos/${{ github.repository }}/actions/runs/${{ steps.rid.outputs.id }}/artifacts" \
+            --jq '.artifacts[] | select(.name=="trollstore-ipa") | .archive_download_url')
+          gh api "$url" > artifact.zip
+          mkdir -p stage && cd stage && unzip -q ../artifact.zip
+          ipa=$(find . -name '*.ipa' | head -1)
+          if [ -n "$ipa" ]; then unzip -q "$ipa" -d appzip; fi
+          ls -R . | head -30
+
+      - name: Assemble deb (rootless /var/jb)
+        run: |
+          set -e
+          cd stage
+          appdir=$(find . -type d -name 'NFCApp.app' | head -1)
+          if [ -z "$appdir" ]; then echo 'no NFCApp.app found'; exit 1; fi
+          mkdir -p debroot/var/jb/Applications
+          mv "$appdir" debroot/var/jb/Applications/
+          mkdir -p debroot/DEBIAN
+          ver=$(date -u +%Y%m%d.%H%M)
+          printf '%s\n' \
+            'Package: com.wangfei.nfcapp' \
+            'Name: NFC门禁卡' \
+            'Description: iOS 17.1 RootHide 门禁卡扫描/收藏/模拟 App' \
+            "Version: $ver" \
+            'Architecture: iphoneos-arm64' \
+            'Section: System' \
+            'Maintainer: wangfei <build@local>' \
+            'Author: wangfei' \
+            'Homepage: https://github.com/358120997/ios-nfc-app' \
+            > debroot/DEBIAN/control
+          dpkg-deb --build --root-owner-group debroot NFCApp.deb
+          ls -l NFCApp.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootless-deb
+          path: stage/NFCApp.deb

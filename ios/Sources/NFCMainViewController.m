@@ -1,6 +1,7 @@
-#import "NFCMainViewController.h"
+﻿#import "NFCMainViewController.h"
 #import "NFCTagDetailViewController.h"
 #import "NFCProbe.h"
+#import "NFCPrivateReader.h"
 #import <CoreNFC/CoreNFC.h>
 
 static void NFCAppendSessionLog(NSString *line) {
@@ -68,6 +69,10 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
     self.scanButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.scanButton addTarget:self action:@selector(scanTapped)
               forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *lp =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                      action:@selector(scanLongPressed:)];
+    [self.scanButton addGestureRecognizer:lp];
 
     self.probeButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.probeButton setTitle:@"环境探测（越狱私有栈诊断）" forState:UIControlStateNormal];
@@ -114,7 +119,84 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
 
 #pragma mark - 扫描
 
+// 第二阶段主路径：Aemulo/TrollNFC 同款私有栈读卡（不依赖 CoreNFC 会话弹窗）
 - (void)scanTapped {
+    NFCPrivateReader *reader = [NFCPrivateReader shared];
+    if (reader.running) {
+        [reader stop];
+        [self.scanButton setTitle:@"开始扫描" forState:UIControlStateNormal];
+        self.statusLabel.text = @"未开始";
+        NFCAppendSessionLog(@"私有栈已停止（按钮）");
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    reader.onStatus = ^(NSString *msg) {
+        weakSelf.statusLabel.text = msg;
+    };
+    reader.onTag = ^(NFCPrivateTag *tag) {
+        [weakSelf privateTagDetected:tag];
+    };
+    [reader start];
+    [self.scanButton setTitle:@"停止扫描" forState:UIControlStateNormal];
+    self.statusLabel.text = @"私有栈启动中……";
+    NFCAppendSessionLog(@"开始扫描（私有栈路径）");
+}
+
+// 长按扫描按钮：回退到 CoreNFC 会话模式（诊断用）
+- (void)scanLongPressed:(UILongPressGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) {
+        NFCAppendSessionLog(@"长按扫描按钮：切换 CoreNFC 会话模式");
+        [self scanTappedCoreNFC];
+    }
+}
+
+// 私有栈读到卡：节流 + 组卡 + 进详情（与 CoreNFC 路径同体验）
+- (void)privateTagDetected:(NFCPrivateTag *)tag {
+    NSDate *now = [NSDate date];
+    NSDate *last = self.lastDetectAt[tag.uidRawHex];
+    if (last && [now timeIntervalSinceDate:last] < 2.0) {
+        NFCAppendSessionLog([NSString stringWithFormat:@"私有栈节流重复 uid=%@", tag.uidHex]);
+        return;
+    }
+    self.lastDetectAt[tag.uidRawHex] = now;
+    NFCAppendSessionLog([NSString stringWithFormat:@"私有栈读到卡 uid=%@ tech=%ld mifare=%@",
+                         tag.uidHex, (long)tag.technology, tag.mifareInfo ?: @"(未补全)"]);
+
+    NFCCard *card = [[NFCCard alloc] init];
+    card.uidRawHex = tag.uidRawHex;
+    card.uidHex = tag.uidHex;
+    card.name = tag.uidHex;
+    card.techName = @"NFC-A（13.56MHz）";
+    card.typeName = @"私有栈读取（CoreNFC 旁路）";
+    card.ndefStatus = @"第二阶段仅读 UID";
+    card.rawClass = @"NFCPrivateTag";
+    card.source = @"扫描（私有栈）";
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"yyyy-MM-dd HH:mm";
+    card.createdAt = [fmt stringFromDate:[NSDate date]];
+
+    self.statusLabel.text = [NSString stringWithFormat:@"读到卡：%@", tag.uidHex];
+    [self pushCardDetail:card];
+}
+
+// 推送到详情页（含已收藏判断）
+- (void)pushCardDetail:(NFCCard *)card {
+    if (self.presentingUid && [self.presentingUid isEqualToString:card.uidRawHex]) {
+        return;
+    }
+    self.presentingUid = card.uidRawHex;
+    NFCTagDetailViewController *detail = [[NFCTagDetailViewController alloc] init];
+    detail.card = card;
+    for (NFCCard *c in [[NFCCardStore shared] allCards]) {
+        if ([c.uidRawHex isEqualToString:card.uidRawHex]) {
+            detail.alreadySaved = YES;
+            break;
+        }
+    }
+    [self.navigationController pushViewController:detail animated:YES];
+}
+
+- (void)scanTappedCoreNFC {
     if (self.session) {
         [self.session invalidateSession];
         self.session = nil;

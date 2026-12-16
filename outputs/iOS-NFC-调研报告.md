@@ -300,3 +300,86 @@
 - 出现 `detectTag class=... uid=80:42:BB:24...` → 修复生效；
 - `didInvalidate ... code=1`（SecurityViolation）→ entitlement 未被 TrollStore 保留，另处理；
 - 仍零回调 → 读器层问题，进第二阶段私有栈（NFDriver C API，dlsym 已验证存在）。
+
+
+## K. 第三轮：entitlement 身份假设 + 安装通道排除（2026-12-16 14:00–16:40）
+
+### K.1 J 节误诊更正
+- J 节认为失败源于「NDEF 会话不上报 Type 2 裸卡」。第六轮换用 `NFCTagReaderSession`（TAG 会话）后依旧秒死，且日志 18/18 次均为 `beginSession → ~50ms → didInvalidate error=NFCError code=2 Missing required entitlement`。
+- 更正：与卡片类型/过滤无关，是**会话本身被系统拒绝**。`code=2` = `NFCReaderErrorSecurityViolation`，NFCError.h 官方注释：「Missing required entitlement **and/or privacy settings** from the client app」。错误文本为系统 `localizedDescription` 原样输出，非 App 自造。
+
+### K.2 安装通道排除（rootless dpkg 实验）
+- 第六轮新增 rootless dpkg 安装通道（`build-deb.yml`，装到 `/var/jb/Applications/NFCApp.app`），与 TrollStore 副本同 bundle id。
+- SpringBoard 按 bundle id 去重，桌面只显示一个图标；14:08 环境探测的 dyld 镜像路径为 `private/var/containers/Bundle/Application/.jbroot-694D7FD5723DB071/Applications/NFCApp.app/NFCApp`，证明启动的正是 rootless 副本 → 实验有效。
+- 结果：rootless 副本仍 `code=2` 秒死。**安装通道（TrollStore vs rootless dpkg）被排除**，问题与安装方式无关。
+
+### K.3 TrollNFC 对照（关键新证据）
+| 项目 | 本 App | TrollNFC（可扫卡） |
+| --- | --- | --- |
+| `com.apple.developer.nfc.readersession.formats` | 有 [NDEF,TAG] | **无此键** |
+| `application-identifier` | 无 | `GXZ23M5TP2.wiki.qaq.trnfc` |
+| `com.apple.nfcd.event.notification` | 无 | true |
+| `com.apple.nfcd.xpc.homed.uaevents` | 无 | true |
+| `jb.pmap_cs.custom_trust` | TrollStore 副本被注入 / rootless 副本无 | `PMAP_CS_APP_STORE` |
+| `platform-application` | 有 | 有 |
+| `get-task-allow` | 有 | 无 |
+
+- 新假设：系统服务层（nfcd / AMFI）校验的不是单一 formats 键，而是进程的**「合法 App 身份」entitlement 集**。本 App 的 3～4 个键不足以让系统认账。
+
+### K.4 对策（提交 709d296 → 00c7697 → a202e9a）
+1. `entitlements.plist` 对齐 TrollNFC 身份集：补 `application-identifier`、`com.apple.nfcd.event.notification`、`com.apple.nfcd.xpc.homed.uaevents`、`jb.pmap_cs.custom_trust`，去 `get-task-allow`。
+2. `NFCProbe.m` 新增「运行时 entitlement 自检」：`SecTaskCopyValueForEntitlement` 实读各键、`csops(CS_OPS_STATUS)` 签名状态、扫描主二进制内嵌 plist 片段。下次探测日志可直接判定「运行时到底看不看得到 entitlement」。
+3. 编译修复：iOS SDK 无 `<sys/codesign.h>`，改为手动声明 `csops`/`CS_OPS_STATUS` 并补 `sys/types.h`。
+
+### K.5 构建链记录
+- run 49733900918（709d296）失败：`NFCProbe.m:8:9: error: 'sys/codesign.h' file not found`（exit 65）。
+- 修复后 a202e9a 重新触发 ipa+deb 链（chain9），产物待下载验证。
+- `build-deb.yml` 架构已改 `iphoneos-arm64e`（3174a97），匹配 A17，dpkg 不再需要 `--force-architecture`。
+
+### K.6 运行时自检结果（第八轮，提交 709d296）
+
+App 内 SecTask 动态符号自检（iOS SDK 无 SecTask.h，dlopen Security.framework + dlsym）：
+运行时 entitlement 全部可见（formats=[NDEF,TAG]、application-identifier、nfcd 通知键），
+`csops(CS_OPS_STATUS) rc=0 flags=0x26003305`。「运行时看不到 entitlement」理论被证伪。
+
+### K.7 no-sandbox 三键实验失败（第九轮，提交 1bcbe97 → deb 569b364）
+
+补齐 TrollNFC/Sileo/Filza 同款 `platform-application`、`container-manager`、
+`MobileContainerManager.allowed` 后重测（2026-12-16 15:06–15:07），CoreNFC 会话仍 4 次 code=2 秒死。
+沙盒自检：容器外路径可见、`/dev/spmi.nfc` 与 `/var/jb` 不可见（RootHide 隐藏，属正常）。
+「沙盒阻断」理论被证伪。CoreNFC 路线在 RootHide Dopamine + 第三方 App 组合下判定为死路。
+
+### K.8 决定性证据：能读卡的 TrollNFC 根本不走 CoreNFC（第十轮）
+
+对设备上可用的「巨魔NFC」（owngoal-dev/TrollNFC，TrollStore 安装）二进制做符号/字符串分析：
+
+- 无 `NFCTagReaderSession`/`NFCNDEFReaderSession` 引用；
+- 有 `NearFieldDriver`/`NearFieldDriverCore`（自带 SPM 包，App 内有
+  `NearFieldDriver_NearFieldDriverCore.bundle`）、`NFDBridge`、`NFDStateMachine`、`NFDTagEmulator`；
+- C 符号引用：`NFDriverOpen/LoadStack/SetCallback/FieldChanged/HostCardReaderDetected/
+  RemoteDevConnect/Disconnect/Send/Receive/GetMiFareInfo/RestartDiscovery/SetPollingConfig` 等。
+
+即它绕开 CoreNFC，直接调 `libPN548_API.dylib` 的 NFDriver* C API（Aemulo 同款私有栈）。
+
+### K.9 私有栈签名逆向（本轮，第二阶段依据）
+
+- `libPN548_API.tbd`（iOS 17.1 SDK）确认全部 NFDriver* 符号存在；设备探测 dlopen
+  libPN548_API/libNFC_Comet/libnfshared 全 OK，NFDriverOpen 等 dlsym OK。
+- TrollNFC 二进制反汇编（capstone，本地）还原调用序列：
+  `NFDriverOpen(&cfg,&ok)`（cfg 96 字节，+24 可放函数指针）→ `NFDriverSetCallback(driver,
+  slot, func, ctx)` 槽 1/6/11/24/26 → `NFDriverLoadStack(driver,0)` →
+  `SetPollingConfig(driver,0xf,0x6ff)`；回调签名 `(ctx, name, a2, a3, a4)`，
+  槽 11 为 4 参回调（疑似 TagsDetected：count + `_NFDriverRemoteTag[96B]` 数组）。
+- libPN548_API 反编译（iOS 17.6.1 dump）确认：
+  `SetCallback` 写入 driver+248 表的 +192+8*slot（func）/+432+8*slot（ctx）；
+  回调以 `(ctx, "事件名")` 形式触发；`RemoteDevConnect/GetMiFareInfo/CheckPresence`
+  第二参为 tagHandle（取自 tag 结构 +0），GetMiFareInfo 输出 48 字节、首 DWORD 为 MIFARE 类型。
+- 官方 nfcd（NFACDriverWrapper 反编译）：config 设备名 `com.apple.spmi.nfc.hammerfest`、
+  flags|0x80000；`_NFDriverRemoteTag` 96 字节/张，含 handle、technology、UID(+BCC)、ATQA、SAK。
+
+### K.10 转段决策：第二阶段私有栈读卡（2026-12-16）
+
+新增 `ios/Sources/NFCPrivateReader.{h,m}`：dlopen libPN548_API → 配置变体阶梯
+NFDriverOpen → 注册 0..31 全槽回调（日志）→ LoadStack → TagsDetected 解析
+（BCC 模式扫描 UID + Connect/GetMiFareInfo 补全）。主界面「开始扫描」改走私有栈，
+长按回退 CoreNFC 会话模式。CoreNFC 代码保留作诊断兜底。

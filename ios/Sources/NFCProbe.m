@@ -4,7 +4,6 @@
 #import <mach-o/dyld.h>
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
-#import <Security/SecTask.h>
 #include <sys/types.h>
 // iOS SDK 无 <sys/codesign.h>，直接声明 libSystem 导出的 csops
 #ifndef CS_OPS_STATUS
@@ -125,9 +124,19 @@ static NSArray<NSString *> *listDir(NSString *p) {
         add([NSString stringWithFormat:@"dlsym %@ -> %@", sym,
              dlsym(RTLD_DEFAULT, sym.UTF8String) ? @"OK" : @"缺失"]);
     }
-    add(@"== 运行时 entitlement 自检（SecTask 实读）==");
-    SecTaskRef task = SecTaskCreateFromSelf(NULL);
-    add([NSString stringWithFormat:@"SecTaskCreateFromSelf -> %@", task ? @"OK" : @"NULL"]);
+    add(@"== 运行时 entitlement 自检（SecTask 动态符号）==");
+    // iOS SDK 未公开 SecTask 头文件（SecTask.h 仅 macOS 有），用 dlopen+dlsym 动态取符号
+    void *secH = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW);
+    add([NSString stringWithFormat:@"dlopen Security.framework -> %@", secH ? @"OK" : @"FAIL"]);
+    typedef const struct __OSecTask *OSecTaskRef;
+    typedef OSecTaskRef (*SecTaskCreateFromSelfFn)(CFAllocatorRef);
+    typedef CFTypeRef (*SecTaskCopyValueForEntitlementFn)(OSecTaskRef, CFStringRef, CFErrorRef *);
+    SecTaskCreateFromSelfFn fnTaskCreate = secH ? (SecTaskCreateFromSelfFn)dlsym(secH, "SecTaskCreateFromSelf") : NULL;
+    SecTaskCopyValueForEntitlementFn fnTaskCopy = secH ? (SecTaskCopyValueForEntitlementFn)dlsym(secH, "SecTaskCopyValueForEntitlement") : NULL;
+    add([NSString stringWithFormat:@"dlsym SecTaskCreateFromSelf -> %@", fnTaskCreate ? @"OK" : @"缺失"]);
+    add([NSString stringWithFormat:@"dlsym SecTaskCopyValueForEntitlement -> %@", fnTaskCopy ? @"OK" : @"缺失"]);
+    OSecTaskRef task = (fnTaskCreate && fnTaskCopy) ? fnTaskCreate(NULL) : NULL;
+    add([NSString stringWithFormat:@"SecTaskCreateFromSelf(NULL) -> %@", task ? @"OK" : @"NULL"]);
     if (task) {
         NSArray<NSString *> *keys = @[
             @"com.apple.developer.nfc.readersession.formats",
@@ -140,7 +149,7 @@ static NSArray<NSString *> *listDir(NSString *p) {
         ];
         for (NSString *k in keys) {
             CFErrorRef cerr = NULL;
-            CFTypeRef v = SecTaskCopyValueForEntitlement(task, (__bridge CFStringRef)k, &cerr);
+            CFTypeRef v = fnTaskCopy(task, (__bridge CFStringRef)k, &cerr);
             NSString *desc = @"(缺失)";
             if (v) {
                 if (CFGetTypeID(v) == CFBooleanGetTypeID()) {

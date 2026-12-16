@@ -69,29 +69,30 @@ static NSString *ColonHex(NSString *rawHex) {
 typedef void *(*PFN_NFDriverOpen)(void *config, uint8_t *okOut);
 
 // ---------------------------------------------------------------------------
-// 诊断5：运行时补丁 NFDriverOpen——把 c934 返回的完整64位 status 写入 g_openStatus
+// 诊断5：运行时补丁 NFDriverOpen——把 c934 返回的完整64位 status 写入 errAddr
 // 原指令序列（fnOpen+0x5B0 起）：
 //   cbz x0,#0x22178c2a8 ; ldrb w8,[x21,#0x24] ; cbz w8,#0x22178c150 ; ldr w21,[x22] ; mov x0,x19
 // 补丁后：
-//   cbz x0,#0x22178c2a8 ; adrp x16,page(g_openStatus) ; add x16,x16,off ; str x0,[x16] ; b #0x22178c150
-// 跳过的是纯 os_log 日志块，不影响控制流（status==0 的路径不保存，用哨兵区分）
-static uint64_t g_openStatus = 0;
-
-static void PatchOpenSaveStatus(uintptr_t fnOpen) {
+//   cbz x0,#0x22178c2a8 ; adrp x16,page(errAddr) ; add x16,x16,off ; str x0,[x16] ; b #0x22178c150
+// 跳过的是纯 os_log 日志块，不影响控制流。
+// errAddr = &nfc_err（库内数据段，与代码同镜像，adrp ±4GB 必达，且8字节对齐）。
+// status==0 的路径（cbz 命中）不保存，读回哨兵即可区分。
+static void PatchOpenSaveStatus(uintptr_t fnOpen, uintptr_t errAddr) {
+    if (!errAddr) { PrivLog(@"patch skipped: errAddr=0"); return; }
     uint32_t *w = (uint32_t *)(fnOpen + 0x5B0);
     if (w[0] != 0xB4000C60u) {
         PrivLog([NSString stringWithFormat:@"patch skipped: +0x5B0 word=%#x 期望0xb4000c60", w[0]]);
         return;
     }
-    PrivLog([NSString stringWithFormat:@"patch 原指令: %08x %08x %08x %08x %08x", w[0], w[1], w[2], w[3], w[4]]);
+    PrivLog([NSString stringWithFormat:@"patch 原指令: %08x %08x %08x %08x %08x errAddr=%#llx",
+             w[0], w[1], w[2], w[3], w[4], (unsigned long long)errAddr]);
     uintptr_t p    = fnOpen + 0x5B4;
     uintptr_t tgt  = fnOpen + 0x5E4;                  // 0x22178c150
-    uintptr_t addr = (uintptr_t)&g_openStatus;
-    int64_t imm = (int64_t)(addr & ~0xFFFULL) - (int64_t)(p & ~0xFFFULL);
+    int64_t imm = (int64_t)(errAddr & ~0xFFFULL) - (int64_t)(p & ~0xFFFULL);
     int64_t immlo = imm & 3;
     int64_t immhi = (imm >> 2) & 0x7FFFF;
     uint32_t iAdrp = 0x90000000u | ((uint32_t)immlo << 29) | ((uint32_t)immhi << 5) | 16u;
-    uint32_t iAdd  = 0x91000000u | ((uint32_t)(addr & 0xFFF) << 10) | (16u << 5) | 16u;
+    uint32_t iAdd  = 0x91000000u | ((uint32_t)(errAddr & 0xFFF) << 10) | (16u << 5) | 16u;
     uint32_t iStr  = 0xF9000000u | (16u << 5);        // str x0, [x16]
     int64_t boff = ((int64_t)tgt - (int64_t)p) >> 2;
     uint32_t iB   = 0x14000000u | ((uint32_t)boff & 0x3FFFFFFu);
@@ -101,8 +102,8 @@ static void PatchOpenSaveStatus(uintptr_t fnOpen) {
         return;
     }
     w[1] = iAdrp; w[2] = iAdd; w[3] = iStr; w[4] = iB;
-    PrivLog([NSString stringWithFormat:@"patch applied: %08x %08x %08x %08x %08x g_openStatus=%p",
-             w[0], w[1], w[2], w[3], w[4], (void *)&g_openStatus]);
+    PrivLog([NSString stringWithFormat:@"patch applied: %08x %08x %08x %08x %08x",
+             w[0], w[1], w[2], w[3], w[4]]);
 }
 
 typedef void (*PFN_NFDriverSetCallback)(void *driver, uint32_t slot,
@@ -344,15 +345,14 @@ static void NFCPrivCallback(void *context, const char *name,
     };
     uint64_t *pErrSent = (uint64_t *)dlsym(_hPN548, "nfc_err");
     PrivLog([NSString stringWithFormat:@"nfc_err 哨兵地址=%p", pErrSent]);
-    PatchOpenSaveStatus((uintptr_t)fnOpen);
+    PatchOpenSaveStatus((uintptr_t)fnOpen, pErrSent ? (uintptr_t)pErrSent : 0);
     for (int vi = 0; vi < 8 && !_driver; vi++) {
-        g_openStatus = 0xDEADBEEF12345678ULL;
-        if (pErrSent) *pErrSent = 0xDEADBEEFCAFEBABEULL;
+        if (pErrSent) *(uint64_t *)pErrSent = 0xDEADBEEFCAFEBABEULL;
         uint8_t ok = 0xFF;
         void *drv = fnOpen(variants[vi].cfg, &ok);
-        uint64_t errAfter = pErrSent ? *pErrSent : 0;
-        PrivLog([NSString stringWithFormat:@"NFDriverOpen %@ -> drv=%p ok=%u nfc_err=%#llx status=%#llx",
-                 variants[vi].desc, drv, ok, errAfter, g_openStatus]);
+        uint64_t fullStatus = pErrSent ? *(uint64_t *)pErrSent : 0;
+        PrivLog([NSString stringWithFormat:@"NFDriverOpen %@ -> drv=%p ok=%u status=%#llx",
+                 variants[vi].desc, drv, ok, fullStatus]);
         if (drv) {
             _driver = drv;
             if (ok == 0) PrivLog(@"注意：ok=0 但句柄非空，继续尝试");

@@ -10,7 +10,13 @@
 // ---------------------------------------------------------------------------
 // 日志：与主界面共用 nfc_session_log.txt，前缀「私有栈」便于过滤
 // ---------------------------------------------------------------------------
+static NSLock *PrivLogLock(void) {
+    static NSLock *lk; static dispatch_once_t once;
+    dispatch_once(&once, ^{ lk = [[NSLock alloc] init]; });
+    return lk;
+}
 static void PrivLog(NSString *line) {
+    [PrivLogLock() lock];
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"HH:mm:ss.SSS";
     NSString *stamp = [fmt stringFromDate:[NSDate date]];
@@ -29,6 +35,7 @@ static void PrivLog(NSString *line) {
                 componentsJoinedByString:@"\n"];
     }
     [next writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [PrivLogLock() unlock];
 }
 
 static NSString *HexBytes(const uint8_t *b, NSUInteger n, BOOL colon) {
@@ -314,6 +321,7 @@ static void NFCPrivCallback(void *context, const char *name,
         uint64_t fl = 0x80000;
         memcpy(cfg + 24, &fl, 8);
         dispatch_async(dispatch_get_main_queue(), ^{
+            PrivLog(@"主线程重试：块已执行，准备调用 Open");
             uint8_t ok2 = 0xFF;
             void *drv2 = openFn(cfg, &ok2);
             PrivLog([NSString stringWithFormat:@"主线程重试 Open -> drv=%p ok=%u", drv2, ok2]);
@@ -438,6 +446,20 @@ static void NFCPrivCallback(void *context, const char *name,
         }
     }
     PrivLog([NSString stringWithFormat:@"===== stub 符号解析 =====%@", out]);
+    // stub 原始字节 dump（每 stub 16 字节，供离线解码）
+    for (int i = 0; i < (int)(sizeof(stubs)/sizeof(stubs[0])); i++) {
+        void *p = (void *)(base + stubs[i].off);
+        PrivLog([NSString stringWithFormat:@"STUBBYTES %@ %@", @(stubs[i].label), HexBytes((const uint8_t *)p, 16, NO)]);
+    }
+    // 直接调用分配器 stub（对照 Open 内部行为）
+    void *(*allocStub)(uint64_t, uint64_t) = (void *(*)(uint64_t, uint64_t))(void *)(base + 0x30877A4);
+    void *r1 = allocStub(0x108, 0x010d00803a3dd8f1ULL);
+    PrivLog([NSString stringWithFormat:@"直调 allocStub(0x108,magic1)=%p", r1]);
+    void *r2 = allocStub(0x460, 0x010a00800000032dcb73ULL);
+    PrivLog([NSString stringWithFormat:@"直调 allocStub(0x460,magic2)=%p", r2]);
+    void *(*defaultStub)(void) = (void *(*)(void))(void *)(base + 0x3087444);
+    void *r3 = defaultStub();
+    PrivLog([NSString stringWithFormat:@"直调 defaultStub()=%p", r3]);
     // 直接 malloc 对照试验
     void *m1 = malloc(0x108);
     void *m2 = malloc(0x460);

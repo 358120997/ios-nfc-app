@@ -57,7 +57,7 @@ jobs:
             'Name: NFC门禁卡' \
             'Description: iOS 17.1 RootHide 门禁卡扫描/收藏/模拟 App' \
             "Version: $ver" \
-            'Architecture: iphoneos-arm64' \
+            'Architecture: iphoneos-arm64e' \
             'Section: System' \
             'Maintainer: wangfei <build@local>' \
             'Author: wangfei' \

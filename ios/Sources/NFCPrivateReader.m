@@ -307,7 +307,7 @@ static void NFCPrivCallback(void *context, const char *name,
         [self diagStubNames:fnOpen];
         // 主线程重试一次（排除线程环境因素）
         PFN_NFDriverOpen openFn = fnOpen;
-        uint8_t cfg[96]; memset(cfg, 0, sizeof(cfg));
+        uint8_t *cfg = (uint8_t *)calloc(1, 96);
         const char *nm = "com.apple.spmi.nfc.hammerfest";
         uint64_t ptr = (uint64_t)(uintptr_t)nm;
         memcpy(cfg + 0, &ptr, 8);
@@ -317,6 +317,7 @@ static void NFCPrivCallback(void *context, const char *name,
             uint8_t ok2 = 0xFF;
             void *drv2 = openFn(cfg, &ok2);
             PrivLog([NSString stringWithFormat:@"主线程重试 Open -> drv=%p ok=%u", drv2, ok2]);
+            free(cfg);
         });
     }
     // 参数顺序交换试验（V7/V8 仅在前面全失败时才有意义，这里放兜底分支前无必要，略）
@@ -437,7 +438,7 @@ static void NFCPrivCallback(void *context, const char *name,
         if (slot) {
             void *target = *(void **)slot;
             Dl_info di; memset(&di, 0, sizeof(di));
-            if (dladdr1(target, &di, NULL, 0) && di.dli_sname) nm = di.dli_sname;
+            if (dladdr(target, &di) && di.dli_sname) nm = di.dli_sname;
             [out appendFormat:@"\n%@ stub=%p slot=%#llx target=%p 符号=%s",
              @(stubs[i].label), p, slot, target, nm];
         } else {

@@ -292,12 +292,17 @@ static void NFCPrivCallback(void *context, const char *name,
     uint8_t cfgV6[96]; memset(cfgV6, 0, sizeof(cfgV6));
     memcpy(cfgV6 + 0, &devPtr, 8);
 
-    struct { NSString *desc; uint8_t *cfg; } variants[6] = {
+    // V7：模仿 TrollNFC —— +0/+8 为 NULL，+0x18 处放一个 __TEXT 指针（其低32位 bit19=1）
+    uint8_t cfgV7[96]; memset(cfgV7, 0, sizeof(cfgV7));
+    uint64_t trollish = 0x001876C8;
+    memcpy(cfgV7 + 24, &trollish, 8);
+    struct { NSString *desc; uint8_t *cfg; } variants[8] = {
         {@"V1 全零", cfgV1}, {@"V2 +24=空函数", cfgV2},
         {@"V3 设备名+flags", cfgV3}, {@"V4 +24=0x80000", cfgV4},
         {@"V5 守护进程全配置", cfgV5}, {@"V6 只给名字", cfgV6},
+        {@"V7 TrollNFC式", cfgV7}, {@"V8 NULL配置", NULL},
     };
-    for (int vi = 0; vi < 6 && !_driver; vi++) {
+    for (int vi = 0; vi < 8 && !_driver; vi++) {
         uint8_t ok = 0xFF;
         void *drv = fnOpen(variants[vi].cfg, &ok);
         PrivLog([NSString stringWithFormat:@"NFDriverOpen %@ -> drv=%p ok=%u",
@@ -465,46 +470,68 @@ static void NFCPrivCallback(void *context, const char *name,
         void *p = (void *)(base + stubs[i].off);
         PrivLog([NSString stringWithFormat:@"STUBBYTES %@ %@", @(stubs[i].label), HexBytes((const uint8_t *)p, 16, NO)]);
     }
-    // 直探内部函数：c454（建/取硬件上下文）与 c934（状态检查）
-    void *(*c454)(void) = (void *(*)(void))(void *)(base - 0xF718);
-    void *(*c934)(void *) = (void *(*)(void *))(void *)(base - 0xF238);
-    void *ctx = c454();
-    PrivLog([NSString stringWithFormat:@"直调 c454()=%p", ctx]);
-    if (ctx) {
-        PrivLog([NSString stringWithFormat:@"c454 对象前64字节 %@", HexBytes((const uint8_t *)ctx, 64, NO)]);
-        uint32_t first = 0; memcpy(&first, ctx, 4);
-        PrivLog([NSString stringWithFormat:@"c454 对象首字=%u（Open 内部要求 ==51/0x33）", first]);
-        void *st = c934(ctx);
-        PrivLog([NSString stringWithFormat:@"直调 c934(ctx)=%p", st]);
-    }
-    // query000 stub 直调
-    int (*q000)(void) = (int (*)(void))(void *)(base + 0x3087494);
-    PrivLog([NSString stringWithFormat:@"直调 query000()=%d", q000()]);
-    // dump c454..c9d8 区域机器码
+    // —— 诊断3：硬件上下文复刻（先 dump 后调用，即使 c934 崩溃也不丢数据）——
+    // 1) dump c454/c798/c934 所在区域机器码（0x22177C000..0x22177CC00）
     {
-        const uint8_t *rg = (const uint8_t *)(base - 0xF86C);
+        const uint8_t *rg = (const uint8_t *)(base - 0xFB6C);
         NSMutableString *hex = [NSMutableString stringWithString:@""];
-        for (int i = 0; i < 0x900; i += 32) {
+        for (int i = 0; i < 0xC00; i += 32) {
             for (int j = 0; j < 32; j++)
                 [hex appendFormat:@"%02x", rg[i + j]];
             [hex appendString:@"\n"];
         }
-        PrivLog([NSString stringWithFormat:@"----- c454 区域 dump（基址 %#llx）-----\n%@", (unsigned long long)(base - 0xF86C), hex]);
+        PrivLog([NSString stringWithFormat:@"----- 硬件区域dump（基址 %#llx）-----\n%@",
+                 (unsigned long long)(base - 0xFB6C), hex]);
     }
-    // 直接调用分配器 stub（对照 Open 内部行为）
-    void *(*allocStub)(uint64_t, uint64_t) = (void *(*)(uint64_t, uint64_t))(void *)(base + 0x30877A4);
-    void *r1 = allocStub(0x108, 0x010d00803a3dd8f1ULL);
-    PrivLog([NSString stringWithFormat:@"直调 allocStub(0x108,magic1)=%p", r1]);
-    void *r2 = allocStub(0x460, 0x010a0080032dcb73ULL);
-    PrivLog([NSString stringWithFormat:@"直调 allocStub(0x460,magic2)=%p", r2]);
-    void *(*defaultStub)(void) = (void *(*)(void))(void *)(base + 0x3087444);
-    void *r3 = defaultStub();
-    PrivLog([NSString stringWithFormat:@"直调 defaultStub()=%p", r3]);
-    // 直接 malloc 对照试验
-    void *m1 = malloc(0x108);
-    void *m2 = malloc(0x460);
-    PrivLog([NSString stringWithFormat:@"对照 malloc(264)=%p malloc(1120)=%p", m1, m2]);
-    free(m1); free(m2);
+    // 2) dump 字符串页（设备名等 C 字符串在 fnOpen 页 + 0x25000 区域）
+    {
+        const char *strbase = (const char *)((base & ~0xFFFULL) + 0x25000) + 0xD00;
+        NSMutableString *ss = [NSMutableString string];
+        const char *q = strbase;
+        const char *end = strbase + 0x200;
+        while (q < end) {
+            if (*q >= 0x20 && *q < 0x7f) {
+                const char *r = q;
+                while (r < end && *r >= 0x20 && *r < 0x7f) r++;
+                if (r - q >= 4)
+                    [ss appendFormat:@"+0x%lx: %.*s\n", (unsigned long)(q - strbase), (int)(r - q), q];
+                q = r;
+            } else {
+                q++;
+            }
+        }
+        PrivLog([NSString stringWithFormat:@"----- 字符串页（%p）-----\n%@", (void *)strbase, ss]);
+    }
+    // 3) dump 分配助手 0x2217AB1D8 附近机器码
+    {
+        const uint8_t *rg = (const uint8_t *)(base + 0x1F600);
+        NSMutableString *hex = [NSMutableString stringWithString:@""];
+        for (int i = 0; i < 0x200; i += 32) {
+            for (int j = 0; j < 32; j++)
+                [hex appendFormat:@"%02x", rg[i + j]];
+            [hex appendString:@"\n"];
+        }
+        PrivLog([NSString stringWithFormat:@"----- 助手区dump（%p）-----\n%@", (void *)(base + 0x1F600), hex]);
+    }
+    // 4) 忠实复刻 Open 内部调用链：obj=助手(1) → ctx=c454(obj) → c934(ctx)
+    void *(*helperObj)(uint64_t) = (void *(*)(uint64_t))(void *)(base + 0x1F66C); // 0x2217AB1D8
+    void *(*c454)(void *) = (void *(*)(void *))(void *)(base - 0xF718);           // 0x22177C454
+    void *(*c934)(void *) = (void *(*)(void *))(void *)(base - 0xF238);           // 0x22177C934
+    void *obj = helperObj(1);
+    PrivLog([NSString stringWithFormat:@"helperObj(1)=%p 前16字节 %@", obj,
+             obj ? HexBytes((const uint8_t *)obj, 16, NO) : @"nil"]);
+    void *ctx = c454(obj);
+    PrivLog([NSString stringWithFormat:@"c454(obj)=%p", ctx]);
+    if (ctx) {
+        PrivLog([NSString stringWithFormat:@"c454 对象前64字节 %@", HexBytes((const uint8_t *)ctx, 64, NO)]);
+        uint32_t first = 0; memcpy(&first, ctx, 4);
+        PrivLog([NSString stringWithFormat:@"c454 对象首字=%u（Open 内部要求 ==51）", first]);
+        PrivLog(@"即将调用 c934(ctx)…");
+        void *st = c934(ctx);
+        uint32_t first2 = 0; memcpy(&first2, ctx, 4);
+        PrivLog([NSString stringWithFormat:@"c934(ctx)=%p 调用后 ctx 首字=%u", st, first2]);
+    }
+    PrivLog(@"===== 硬件上下文探测结束 =====");
 }
 
 - (void)stop {

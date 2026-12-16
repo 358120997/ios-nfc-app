@@ -304,7 +304,20 @@ static void NFCPrivCallback(void *context, const char *name,
         _running = NO;
         [self status:@"NFDriverOpen 全部变体失败（详见日志）"];
         [self diagOpenFailure:fnOpen cfgV1:cfgV1];
-        return;
+        [self diagStubNames:fnOpen];
+        // 主线程重试一次（排除线程环境因素）
+        PFN_NFDriverOpen openFn = fnOpen;
+        uint8_t cfg[96]; memset(cfg, 0, sizeof(cfg));
+        const char *nm = "com.apple.spmi.nfc.hammerfest";
+        uint64_t ptr = (uint64_t)(uintptr_t)nm;
+        memcpy(cfg + 0, &ptr, 8);
+        uint64_t fl = 0x80000;
+        memcpy(cfg + 24, &fl, 8);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            uint8_t ok2 = 0xFF;
+            void *drv2 = openFn(cfg, &ok2);
+            PrivLog([NSString stringWithFormat:@"主线程重试 Open -> drv=%p ok=%u", drv2, ok2]);
+        });
     }
     // 参数顺序交换试验（V7/V8 仅在前面全失败时才有意义，这里放兜底分支前无必要，略）
     // 注册 0..31 全部槽位回调（统一日志；槽 11 疑似 TagsDetected）
@@ -376,6 +389,67 @@ static void NFCPrivCallback(void *context, const char *name,
         PrivLog(@"GetControllerInfo 符号缺失");
     }
     PrivLog(@"===== 诊断结束 =====");
+}
+
+
+// ---------------------------------------------------------------------------
+// 诊断2：解析 libPN548_API 内部 stub（adrp+ldr GOT）→ dladdr 真实符号名
+// ---------------------------------------------------------------------------
+- (void)diagStubNames:(void *)fnOpen {
+    struct { const char *label; long off; } stubs[] = {
+        {"alloc1@bbc4", 0x30877A4},   // 0x224813310
+        {"memset@bc1c", 0x3087644},   // 0x2248131b0
+        {"query@bc28",  0x3087494},   // 0x224813000
+        {"check@bd68",  0x30877E4},   // 0x224813350
+        {"default@bc74",0x3087444},   // 0x224812fb0
+        {"oslog_c@bd28",0x30874A4},   // 0x224813010
+        {"oslog_r@bd5c",0x3087504},   // 0x224813070
+        {"oslog_e@bd98",0x3087614},   // 0x224813180
+        {"ioctl@c14c",  0x3087B94},   // 0x224813700
+        {"stackchk@cf8",0x30875F4},   // 0x224813160
+    };
+    uintptr_t base = (uintptr_t)fnOpen; // 0x22178bb6c（本次会话实测值）
+    NSMutableString *out = [NSMutableString string];
+    for (int i = 0; i < (int)(sizeof(stubs)/sizeof(stubs[0])); i++) {
+        void *p = (void *)(base + stubs[i].off);
+        uint32_t *ins = (uint32_t *)p;
+        uint64_t adrpPage = 0; int haveAdrp = 0; uint32_t adrpReg = 0;
+        uint64_t slot = 0;
+        for (int j = 0; j < 6; j++) {
+            uint32_t w = ins[j];
+            if ((w & 0x9F000000u) == 0x90000000u) { // adrp
+                int64_t immlo = (w >> 29) & 3;
+                int64_t immhi = (int64_t)(w >> 5) & 0x7FFFF;
+                int64_t imm = (immhi << 2) | immlo;
+                if (imm & (1LL << 20)) imm |= ~((1LL << 21) - 1);
+                adrpPage = (uint64_t)((int64_t)(base + stubs[i].off + (uint64_t)j * 4) & ~0xFFFULL) + ((uint64_t)imm << 12);
+                adrpReg = w & 0x1F;
+                haveAdrp = 1;
+            } else if (haveAdrp && (w & 0xFFC00000u) == 0xF9400000u) { // ldr x,[x,#imm]
+                uint32_t b = w & 0x1F;
+                if (b == adrpReg) {
+                    slot = adrpPage + (((w >> 10) & 0xFFF) * 8);
+                    break;
+                }
+            }
+        }
+        const char *nm = "?";
+        if (slot) {
+            void *target = *(void **)slot;
+            Dl_info di; memset(&di, 0, sizeof(di));
+            if (dladdr1(target, &di, NULL, 0) && di.dli_sname) nm = di.dli_sname;
+            [out appendFormat:@"\n%@ stub=%p slot=%#llx target=%p 符号=%s",
+             @(stubs[i].label), p, slot, target, nm];
+        } else {
+            [out appendFormat:@"\n%@ stub=%p slot解析失败", @(stubs[i].label), p];
+        }
+    }
+    PrivLog([NSString stringWithFormat:@"===== stub 符号解析 =====%@", out]);
+    // 直接 malloc 对照试验
+    void *m1 = malloc(0x108);
+    void *m2 = malloc(0x460);
+    PrivLog([NSString stringWithFormat:@"对照 malloc(264)=%p malloc(1120)=%p", m1, m2]);
+    free(m1); free(m2);
 }
 
 - (void)stop {

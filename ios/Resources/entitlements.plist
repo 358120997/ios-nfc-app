@@ -15,6 +15,12 @@
 	<true/>
 	<key>jb.pmap_cs.custom_trust</key>
 	<string>PMAP_CS_APP_STORE</string>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<key>com.apple.private.security.container-manager</key>
+	<true/>
+	<key>com.apple.private.MobileContainerManager.allowed</key>
+	<true/>
 	<key>platform-application</key>
 	<true/>
 </dict>

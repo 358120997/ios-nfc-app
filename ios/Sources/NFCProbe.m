@@ -212,6 +212,17 @@ static NSArray<NSString *> *listDir(NSString *p) {
         }
     }
 
+    add(@"== 沙盒自检（容器外路径可见性）==");
+    for (NSString *p in @[@"/usr/lib", @"/var/mobile/Library/Preferences",
+                          @"/var/mobile/Containers/Shared", @"/Library/Preferences",
+                          @"/dev/spmi.nfc", @"/private/var/containers/Bundle/Application",
+                          @"/var/jb"]) {
+        BOOL isDir = NO;
+        BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&isDir];
+        add([NSString stringWithFormat:@"%@ -> %@", p,
+             exists ? (isDir ? @"可见(目录)" : @"可见(文件)") : @"不可见/不存在"]);
+    }
+
     add(@"== 候选 NFC 守护进程 ==");
     for (NSString *d in @[@"nfcassertiond", @"nknd", @"nfcd", @"nfc"]) {
         for (NSString *base in @[@"/usr/libexec", @"/var/jb/usr/libexec"]) {

@@ -5,6 +5,7 @@
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
+#include <sys/types.h>
 // iOS SDK 无 <sys/codesign.h>，直接声明 libSystem 导出的 csops
 #ifndef CS_OPS_STATUS
 #define CS_OPS_STATUS 0

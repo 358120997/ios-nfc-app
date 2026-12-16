@@ -1,6 +1,5 @@
 ﻿#import "NFCPrivateReader.h"
 #import <UIKit/UIKit.h>
-#import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <stdint.h>
 #import <string.h>
@@ -227,7 +226,7 @@ static void NFCPrivCallback(void *context, const char *name,
     if (_running) return;
     _running = YES;
     PrivLog([NSString stringWithFormat:@"start；iOS %@ 入口自检开始",
-             [UIDevice currentDevice].systemVersion]]);
+             [UIDevice currentDevice].systemVersion]);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [self bootDriver];
     });

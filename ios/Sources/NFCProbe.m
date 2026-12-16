@@ -1,5 +1,5 @@
 #import "NFCProbe.h"
-#import <objc/runtime.h>
+#import <objc/runtime.h>\n#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
@@ -69,6 +69,47 @@ static NSArray<NSString *> *listDir(NSString *p) {
     }
     add([NSString stringWithFormat:@"（命中 %lu 个，最多显示 60）", (unsigned long)hits.count]);
 
+    add(@"== NFD 私有栈：dlopen 与类结构 ==");
+    for (NSString *lib in @[@"libNFC_Comet.dylib", @"libnfshared.dylib", @"libPN548_API.dylib"]) {
+        void *h = dlopen(lib.UTF8String, RTLD_NOW | RTLD_GLOBAL);
+        add([NSString stringWithFormat:@"dlopen %@ -> %@", lib, h ? @"OK" : @"FAIL"]);
+    }
+    for (NSString *cn in @[@"NFDTagEmulator", @"NFDTagEmulatorSession", @"NFDStateMachine",
+                           @"NFDBridge", @"NdefTagEmulator", @"NdefTagEmulatorSession",
+                           @"TagEmulatorCore"]) {
+        Class cls = objc_getClass(cn.UTF8String);
+        if (!cls) {
+            add([NSString stringWithFormat:@"class %@ -> 缺失", cn]);
+            continue;
+        }
+        add([NSString stringWithFormat:@"class %@ : %@", cn, NSStringFromClass([cls superclass])]);
+        unsigned int n1 = 0;
+        Method *m1 = class_copyMethodList(cls, &n1);
+        for (unsigned int i = 0; i < n1; i++) {
+            const char *enc = method_copyTypeEncoding(m1[i]);
+            add([NSString stringWithFormat:@"  -[%@ %@] %s", cn,
+                 NSStringFromSelector(method_getName(m1[i])), enc ? enc : "?"]);
+            free((void *)enc);
+        }
+        free(m1);
+        unsigned int n2 = 0;
+        Method *m2 = class_copyMethodList(object_getClass(cls), &n2);
+        for (unsigned int i = 0; i < n2; i++) {
+            const char *enc = method_copyTypeEncoding(m2[i]);
+            add([NSString stringWithFormat:@"  +[%@ %@] %s", cn,
+                 NSStringFromSelector(method_getName(m2[i])), enc ? enc : "?"]);
+            free((void *)enc);
+        }
+        free(m2);
+    }
+    add(@"== NFDriver C 符号 ==");
+    for (NSString *sym in @[@"NFDriverOpen", @"NFDriverClose", @"NFDriverLoadStack",
+                            @"NFDriverSetCardEmulationParams", @"NFDataCreateWithHexString",
+                            @"NFDataRelease", @"NFDriverHostCardReaderDetected",
+                            @"NFDriverFieldChanged"]) {
+        add([NSString stringWithFormat:@"dlsym %@ -> %@", sym,
+             dlsym(RTLD_DEFAULT, sym.UTF8String) ? @"OK" : @"缺失"]);
+    }
     add(@"== 候选 NFC 守护进程 ==");
     for (NSString *d in @[@"nfcassertiond", @"nknd", @"nfcd", @"nfc"]) {
         for (NSString *base in @[@"/usr/libexec", @"/var/jb/usr/libexec"]) {

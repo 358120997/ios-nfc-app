@@ -74,21 +74,16 @@ fi
 echo "==> 校验 entitlements 已进签名"
 if command -v codesign >/dev/null 2>&1; then
   ENT_XML="$(codesign -d --entitlements - "$MAIN_BIN" 2>/dev/null || true)"
-  printf '%s' "$ENT_XML" | python3 -c '
-import plistlib, sys
-raw = sys.stdin.read()
-try:
-    d = plistlib.loads(raw.encode())
-except Exception as e:
-    print("entitlement 读回解析失败:", e, file=sys.stderr)
-    print(raw[:800], file=sys.stderr)
-    sys.exit(1)
-fmt = d.get("com.apple.developer.nfc.readersession.formats")
-if not fmt or "TAG" not in fmt or "NDEF" not in fmt:
-    print("entitlement 校验失败: formats =", fmt, file=sys.stderr)
-    sys.exit(1)
-print("  entitlement 校验 OK:", fmt)
-' || { echo "entitlement 校验失败（详见上方读回内容）" >&2; exit 1; }
+  # 读回格式随 macOS 版本不同：新版为 [Dict]/[String] 文本，旧版为 XML。两者都认。
+  if printf '%s' "$ENT_XML" | grep -q "\[String\] TAG" && printf '%s' "$ENT_XML" | grep -q "\[String\] NDEF"; then
+    echo "  entitlement 校验 OK（文本读回，TAG/NDEF 俱在）"
+  elif printf '%s' "$ENT_XML" | grep -q "<string>TAG</string>" && printf '%s' "$ENT_XML" | grep -q "<string>NDEF</string>"; then
+    echo "  entitlement 校验 OK（XML 读回，TAG/NDEF 俱在）"
+  else
+    echo "entitlement 校验失败，读回内容如下：" >&2
+    printf '%s\n' "$ENT_XML" | head -40 >&2
+    exit 1
+  fi
 fi
 
 echo "==> 写入最终 Info.plist"

@@ -122,7 +122,7 @@ static NSString *NFCHexString(NSData *data) {
     [self logLine:[NSString stringWithFormat:@"开始扫描（iOS %@）",
                    [UIDevice currentDevice].systemVersion]];
     [self logLine:@"请把门禁卡贴近 iPhone 背部顶部（摄像头附近）。"];
-    [session beginPolling];
+    [session beginSession];
 }
 
 #pragma mark - NFCNDEFReaderSessionDelegate
@@ -132,10 +132,10 @@ static NSString *NFCHexString(NSData *data) {
 }
 
 - (void)readerSession:(NFCNDEFReaderSession *)session
-        didDetectTags:(NSArray<NFCNDEFTag *> *)tags {
+        didDetectTags:(NSArray<id<NFCNDEFTag>> *)tags {
     [self logLine:[NSString stringWithFormat:@"检测到 %lu 个标签：",
                    (unsigned long)tags.count]];
-    for (NFCNDEFTag *tag in tags) {
+    for (id<NFCNDEFTag> tag in tags) {
         [self diagnoseTag:tag];
     }
 }
@@ -167,8 +167,8 @@ didInvalidateWithError:(NSError *)error {
 
 #pragma mark - 标签诊断
 
-- (void)diagnoseTag:(NFCNDEFTag *)tag {
-    [self logLine:[NSString stringWithFormat:@"◆ 标签类名: %@",
+- (void)diagnoseTag:(id<NFCNDEFTag>)tag {
+    [self logLine:[NSString stringWithFormat:@"◆ 标签: %@",
                    NSStringFromClass([tag class])]];
 
     id t = tag;
@@ -233,12 +233,10 @@ didInvalidateWithError:(NSError *)error {
                            error.localizedDescription]];
         }
         if (status == NFCNDEFStatusReadWrite) {
-            [tag readNDEFWithCompletionHandler:^(NFCNDEFReaderReading reading,
-                                                 NFCNDEFMessage *message,
+            [tag readNDEFWithCompletionHandler:^(NFCNDEFMessage *message,
                                                  NSError *readError) {
                 [self logLine:[NSString
-                    stringWithFormat:@"   readNDEF: reading=%ld, records=%lu, err=%@",
-                               (long)reading,
+                    stringWithFormat:@"   readNDEF: records=%lu, err=%@",
                                (unsigned long)message.records.count,
                                readError.localizedDescription ?: @"无"]];
                 if (message) {

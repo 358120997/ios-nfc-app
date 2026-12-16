@@ -6,6 +6,7 @@
 #import <sys/stat.h>
 #import <stdint.h>
 #import <string.h>
+#import <IOKit/IOKitLib.h>
 
 // ---------------------------------------------------------------------------
 // 日志：与主界面共用 nfc_session_log.txt，前缀「私有栈」便于过滤
@@ -380,23 +381,98 @@ static void NFCPrivCallback(void *context, const char *name,
             PrivLog([NSString stringWithFormat:@"nfc_err 指针内容=%s", s]);
         }
     }
-    // 4) dump NFDriverOpen 实现前 2048 字节机器码
-    if (fnOpen) {
-        const uint8_t *code = (const uint8_t *)fnOpen;
-        NSMutableString *hex = [NSMutableString stringWithString:@""];
-        for (int i = 0; i < 12288; i += 32) {
-            for (int j = 0; j < 32; j++)
-                [hex appendFormat:@"%02x", code[i + j]];
-            [hex appendString:@"\n"];
-        }
-        PrivLog([NSString stringWithFormat:@"----- NFDriverOpen 机器码 dump 12KB（每行32字节）-----\n%@", hex]);
-    }
+    // （12KB dump 已完成历史使命，移除以节省日志行数）
     // 3) GetControllerInfo 在部分上下文会闪退，暂不调用，只记录符号
     void *pCI = dlsym(_hPN548, "NFDriverGetControllerInfo");
     PrivLog([NSString stringWithFormat:@"GetControllerInfo 符号=%p（本轮跳过调用）", pCI]);
     PrivLog(@"===== 诊断结束 =====");
 }
 
+
+
+// ---------------------------------------------------------------------------
+// 工具：解析 GOT stub（adrp+add / adrp+ldr → slot → dladdr）
+// ---------------------------------------------------------------------------
+static uint64_t ResolveStubSlot(const uint8_t *stubAddr) {
+    const uint32_t *ins = (const uint32_t *)stubAddr;
+    uint64_t page = 0; int have = 0; uint32_t reg = 0;
+    for (int j = 0; j < 4; j++) {
+        uint32_t w = ins[j];
+        if ((w & 0x9F000000u) == 0x90000000u) { // adrp
+            int64_t immlo = (w >> 29) & 3;
+            int64_t immhi = (int64_t)(w >> 5) & 0x7FFFF;
+            int64_t imm = (immhi << 2) | immlo;
+            if (imm & (1LL << 20)) imm |= ~((1LL << 21) - 1);
+            page = ((uint64_t)((uintptr_t)stubAddr + (uintptr_t)j * 4) & ~0xFFFULL) + ((uint64_t)imm << 12);
+            reg = w & 0x1F; have = 1;
+        } else if (have) {
+            uint32_t rn = (w >> 5) & 0x1F;
+            if ((w & 0xFF800000u) == 0x91000000u) { // add x,[x,#imm]
+                if ((w & 0x1F) == reg && rn == reg) {
+                    uint64_t imm12 = (w >> 10) & 0xFFF;
+                    if (w & (1u << 22)) imm12 <<= 12;
+                    return page + imm12;
+                }
+            } else if ((w & 0xFFC00000u) == 0xF9400000u) { // ldr x,[x,#imm]
+                if ((w & 0x1F) == reg) return page + (((w >> 10) & 0xFFF) * 8);
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static NSString *NameOfSlot(uint64_t slot) {
+    if (!slot) return @"slot解析失败";
+    void *fn = *(void **)slot;
+    Dl_info di; memset(&di, 0, sizeof(di));
+    if (fn && dladdr(fn, &di) && di.dli_sname)
+        return [NSString stringWithFormat:@"%s", di.dli_sname];
+    return [NSString stringWithFormat:@"?（fn=%p）", fn];
+}
+
+// dump 区域机器码 + 扫描其中的 adrp+add/ldr GOT 引用并解析名字
+static void DumpRegionScanGOT(const uint8_t *rg, size_t len, uintptr_t regionBase, NSString *title) {
+    NSMutableString *hex = [NSMutableString stringWithString:@""];
+    for (size_t i = 0; i < len; i += 32) {
+        for (size_t j = 0; j < 32 && i + j < len; j++)
+            [hex appendFormat:@"%02x", rg[i + j]];
+        [hex appendString:@"\n"];
+    }
+    NSMutableString *refs = [NSMutableString string];
+    const uint32_t *ins = (const uint32_t *)rg;
+    int n = (int)(len / 4);
+    uint64_t page = 0; int have = 0; uint32_t reg = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t w = ins[i];
+        uintptr_t addr = regionBase + (uintptr_t)i * 4;
+        if ((w & 0x9F000000u) == 0x90000000u) {
+            int64_t immlo = (w >> 29) & 3;
+            int64_t immhi = (int64_t)(w >> 5) & 0x7FFFF;
+            int64_t imm = (immhi << 2) | immlo;
+            if (imm & (1LL << 20)) imm |= ~((1LL << 21) - 1);
+            page = ((uint64_t)addr & ~0xFFFULL) + ((uint64_t)imm << 12);
+            reg = w & 0x1F; have = 1;
+        } else if (have) {
+            uint32_t rn = (w >> 5) & 0x1F;
+            uint64_t slot = 0;
+            if ((w & 0xFF800000u) == 0x91000000u && (w & 0x1F) == reg && rn == reg) {
+                uint64_t imm12 = (w >> 10) & 0xFFF;
+                if (w & (1u << 22)) imm12 <<= 12;
+                slot = page + imm12;
+            } else if ((w & 0xFFC00000u) == 0xF9400000u && (w & 0x1F) == reg) {
+                slot = page + (((w >> 10) & 0xFFF) * 8);
+            }
+            if (slot) {
+                [refs appendFormat:@"  引用@+%#zx → slot=%#llx = %@", (uintptr_t)(addr - regionBase),
+                 (unsigned long long)slot, NameOfSlot(slot)];
+            }
+            have = 0;
+        }
+    }
+    PrivLog([NSString stringWithFormat:@"----- %@（%#llx，%#zx字节）-----\n%@\nGOT引用:%@",
+             title, (unsigned long long)regionBase, len, hex, refs]);
+}
 
 // ---------------------------------------------------------------------------
 // 诊断2：解析 libPN548_API 内部 stub（adrp+ldr GOT）→ dladdr 真实符号名
@@ -470,68 +546,68 @@ static void NFCPrivCallback(void *context, const char *name,
         void *p = (void *)(base + stubs[i].off);
         PrivLog([NSString stringWithFormat:@"STUBBYTES %@ %@", @(stubs[i].label), HexBytes((const uint8_t *)p, 16, NO)]);
     }
-    // —— 诊断3：硬件上下文复刻（先 dump 后调用，即使 c934 崩溃也不丢数据）——
-    // 1) dump c454/c798/c934 所在区域机器码（0x22177C000..0x22177CC00）
+    // —— 诊断4：GOT stub 名字 + 异步块/完成函数 dump + 硬件链路探测 ——
+    // 1) Open 用到的助手 stub（0x2217ABxxx，GOT 在 0x257248xxx）真实名字
     {
-        const uint8_t *rg = (const uint8_t *)(base - 0xFB6C);
-        NSMutableString *hex = [NSMutableString stringWithString:@""];
-        for (int i = 0; i < 0xC00; i += 32) {
-            for (int j = 0; j < 32; j++)
-                [hex appendFormat:@"%02x", rg[i + j]];
-            [hex appendString:@"\n"];
+        struct { const char *label; long off; } hs[] = {
+            {"ab158", 0x1F5EC}, {"ab178", 0x1F60C}, {"ab198", 0x1F62C},
+            {"ab1d8(助手)", 0x1F66C}, {"ab218", 0x1F6AC}, {"ab228", 0x1F6BC},
+            {"ab248", 0x1F6DC}, {"ab6f8(锁)", 0x1FB2C}, {"ab708(解锁)", 0x1FB3C},
+            {"ab788", 0x1FBBC},
+        };
+        NSMutableString *out = [NSMutableString string];
+        for (int i = 0; i < (int)(sizeof(hs)/sizeof(hs[0])); i++) {
+            uint64_t slot = ResolveStubSlot((const uint8_t *)(base + hs[i].off));
+            [out appendFormat:@"\n%@ → %@", @(hs[i].label), NameOfSlot(slot)];
         }
-        PrivLog([NSString stringWithFormat:@"----- 硬件区域dump（基址 %#llx）-----\n%@",
-                 (unsigned long long)(base - 0xFB6C), hex]);
+        PrivLog([NSString stringWithFormat:@"===== 助手stub名字 =====%@", out]);
     }
-    // 2) dump 字符串页（设备名等 C 字符串在 fnOpen 页 + 0x25000 区域）
+    // 2) 异步块 invoke（0x2217A5D68）区域 dump + GOT 解析
+    DumpRegionScanGOT((const uint8_t *)(base + 0x1DA94), 0x600, base + 0x1DA94, @"异步块invoke区");
+    // 3) 完成函数（0x2217AE250）dump + GOT 解析
+    DumpRegionScanGOT((const uint8_t *)(base + 0x226E4), 0x180, base + 0x226E4, @"完成函数区");
+    // 4) c934 尾部（0x22177CC00 起，前次 dump 未覆盖）
+    DumpRegionScanGOT((const uint8_t *)(base - 0xEF6C), 0x180, base - 0xEF6C, @"c934尾部");
+    // 5) 硬件链路探测：MW 版本 / 默认接口类型 / IOKit 服务存在性
     {
-        const char *strbase = (const char *)((base & ~0xFFFULL) + 0x25000) + 0xD00;
-        NSMutableString *ss = [NSMutableString string];
-        const char *q = strbase;
-        const char *end = strbase + 0x200;
-        while (q < end) {
-            if (*q >= 0x20 && *q < 0x7f) {
-                const char *r = q;
-                while (r < end && *r >= 0x20 && *r < 0x7f) r++;
-                if (r - q >= 4)
-                    [ss appendFormat:@"+0x%lx: %.*s\n", (unsigned long)(q - strbase), (int)(r - q), q];
-                q = r;
-            } else {
-                q++;
-            }
+        void *hComet = dlopen("/usr/lib/libNFC_Comet.dylib", RTLD_NOW | RTLD_GLOBAL);
+        void *hHal = dlopen("/usr/lib/libNFC_HAL.dylib", RTLD_NOW | RTLD_GLOBAL);
+        PrivLog([NSString stringWithFormat:@"dlopen libNFC_Comet=%p libNFC_HAL=%p", hComet, hHal]);
+        const char *(*mwStr)(void) = (const char *(*)(void))dlsym(hComet, "phLibNfc_Mgt_GetMwVersionStr");
+        if (mwStr) {
+            const char *s = mwStr();
+            PrivLog([NSString stringWithFormat:@"MW Version=%s", s ? s : "(NULL)"]);
+        } else {
+            PrivLog(@"dlsym phLibNfc_Mgt_GetMwVersionStr 失败");
         }
-        PrivLog([NSString stringWithFormat:@"----- 字符串页（%p）-----\n%@", (void *)strbase, ss]);
+        int (*defIface)(void) = (int (*)(void))dlsym(hHal, "NFHardwareSerialGetDefaultInterfaceType");
+        if (defIface) PrivLog([NSString stringWithFormat:@"默认接口类型=%d", defIface()]);
+        else PrivLog(@"dlsym NFHardwareSerialGetDefaultInterfaceType 失败");
+        io_service_t svc1 = IOServiceGetMatchingService(0, IOServiceMatching("com.apple.spmi.nfc"));
+        io_service_t svc2 = IOServiceGetMatchingService(0, IOServiceMatching("com.apple.spmi.nfc.hammerfest"));
+        PrivLog([NSString stringWithFormat:@"IOKit com.apple.spmi.nfc=%#x hammerfest=%#x",
+                 svc1 ? 1 : 0, svc2 ? 1 : 0]);
+        if (svc1) IOObjectRelease(svc1);
+        if (svc2) IOObjectRelease(svc2);
     }
-    // 3) dump 分配助手 0x2217AB1D8 附近机器码
+    // 6) c454/c88c(2秒超时)/c934 直调（放最后，崩了也不丢前面的数据）
     {
-        const uint8_t *rg = (const uint8_t *)(base + 0x1F600);
-        NSMutableString *hex = [NSMutableString stringWithString:@""];
-        for (int i = 0; i < 0x200; i += 32) {
-            for (int j = 0; j < 32; j++)
-                [hex appendFormat:@"%02x", rg[i + j]];
-            [hex appendString:@"\n"];
+        void *(*helperObj)(uint64_t) = (void *(*)(uint64_t))(void *)(base + 0x1F66C);
+        void *(*c454)(void *) = (void *(*)(void *))(void *)(base - 0xF718);
+        void (*c88c)(void *, double) = (void (*)(void *, double))(void *)(base - 0xF2E0);
+        void *(*c934)(void *) = (void *(*)(void *))(void *)(base - 0xF238);
+        void *obj = helperObj(1);
+        void *ctx = c454(obj);
+        PrivLog([NSString stringWithFormat:@"直调复现：obj=%p ctx=%p", obj, ctx]);
+        if (ctx) {
+            c88c(ctx, 2.0);
+            PrivLog(@"即将 c934（2秒超时）…");
+            void *st = c934(ctx);
+            uint32_t first = 0; memcpy(&first, ctx, 4);
+            PrivLog([NSString stringWithFormat:@"c934=%p 调用后首字=%u", st, first]);
         }
-        PrivLog([NSString stringWithFormat:@"----- 助手区dump（%p）-----\n%@", (void *)(base + 0x1F600), hex]);
+        PrivLog(@"===== 诊断4结束 =====");
     }
-    // 4) 忠实复刻 Open 内部调用链：obj=助手(1) → ctx=c454(obj) → c934(ctx)
-    void *(*helperObj)(uint64_t) = (void *(*)(uint64_t))(void *)(base + 0x1F66C); // 0x2217AB1D8
-    void *(*c454)(void *) = (void *(*)(void *))(void *)(base - 0xF718);           // 0x22177C454
-    void *(*c934)(void *) = (void *(*)(void *))(void *)(base - 0xF238);           // 0x22177C934
-    void *obj = helperObj(1);
-    PrivLog([NSString stringWithFormat:@"helperObj(1)=%p 前16字节 %@", obj,
-             obj ? HexBytes((const uint8_t *)obj, 16, NO) : @"nil"]);
-    void *ctx = c454(obj);
-    PrivLog([NSString stringWithFormat:@"c454(obj)=%p", ctx]);
-    if (ctx) {
-        PrivLog([NSString stringWithFormat:@"c454 对象前64字节 %@", HexBytes((const uint8_t *)ctx, 64, NO)]);
-        uint32_t first = 0; memcpy(&first, ctx, 4);
-        PrivLog([NSString stringWithFormat:@"c454 对象首字=%u（Open 内部要求 ==51）", first]);
-        PrivLog(@"即将调用 c934(ctx)…");
-        void *st = c934(ctx);
-        uint32_t first2 = 0; memcpy(&first2, ctx, 4);
-        PrivLog([NSString stringWithFormat:@"c934(ctx)=%p 调用后 ctx 首字=%u", st, first2]);
-    }
-    PrivLog(@"===== 硬件上下文探测结束 =====");
 }
 
 - (void)stop {

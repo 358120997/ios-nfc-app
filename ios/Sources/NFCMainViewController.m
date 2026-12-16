@@ -3,6 +3,22 @@
 #import "NFCProbe.h"
 #import <CoreNFC/CoreNFC.h>
 
+static void NFCAppendSessionLog(NSString *line) {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"HH:mm:ss.SSS";
+    NSString *stamp = [fmt stringFromDate:[NSDate date]];
+    NSString *docs =
+        [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *path = [docs stringByAppendingPathComponent:@"nfc_session_log.txt"];
+    NSString *body = [NSString stringWithContentsOfFile:path
+                                               encoding:NSUTF8StringEncoding
+                                                  error:nil] ?: @"";
+    [body writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *next = body.length
+        ? [body stringByAppendingFormat:@"\n%@ %@", stamp, line]
+        : [NSString stringWithFormat:@"%@ %@", stamp, line];
+    [next writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 static NSString *NFCFormatHex(NSData *data, BOOL colon) {
     if (data.length == 0) {
         return colon ? @"(空)" : @"";
@@ -18,14 +34,14 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
     return s;
 }
 
-@interface NFCMainViewController () <NFCNDEFReaderSessionDelegate,
+@interface NFCMainViewController () <NFCTagReaderSessionDelegate,
                                      UITableViewDataSource,
                                      UITableViewDelegate>
 @property (nonatomic, strong) UIButton *scanButton;
 @property (nonatomic, strong) UIButton *probeButton;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UITableView *tableView;
-@property (nonatomic, strong) NFCNDEFReaderSession *session;
+@property (nonatomic, strong) NFCTagReaderSession *session;
 @property (nonatomic, copy) NSString *presentingUid;
 @end
 
@@ -100,25 +116,31 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
         self.statusLabel.text = @"未开始";
         return;
     }
-    NFCNDEFReaderSession *session =
-        [[NFCNDEFReaderSession alloc] initWithDelegate:self
-                                                  queue:dispatch_get_main_queue()
-                                 invalidateAfterFirstRead:NO];
+    // 原始标签会话：可发现 MIFARE / ISO7816 / 15693 裸卡（含无 NDEF 的 Type 2 门禁卡）
+    NFCPollingOption poll = (NFCPollingISO14443 | NFCPollingISO15693 | NFCPollingISO18092);
+    NFCTagReaderSession *session =
+        [[NFCTagReaderSession alloc] initWithDelegate:self
+                                                 queue:dispatch_get_main_queue()
+                                         pollingOption:poll];
     self.session = session;
     [session beginSession];
+    NFCAppendSessionLog([NSString stringWithFormat:@"beginSession delegate=%p", (void *)self]);
     [self.scanButton setTitle:@"停止扫描" forState:UIControlStateNormal];
     self.statusLabel.text = @"扫描中……请贴近门禁卡";
 }
 
-- (void)readerSessionDidBecomeActive:(NFCNDEFReaderSession *)session {
+- (void)tagReaderSessionDidBecomeActive:(NFCTagReaderSession *)session {
+    NFCAppendSessionLog(@"didBecomeActive");
     self.statusLabel.text = @"扫描中……请贴近门禁卡";
 }
 
-- (void)readerSession:(NFCNDEFReaderSession *)session
-         didDetectTags:(NSArray<__kindof id<NFCNDEFTag>> *)tags {
+- (void)tagReaderSession:(NFCTagReaderSession *)session
+           didDetectTags:(NSArray<__kindof id<NFCTag>> *)tags {
+    NFCAppendSessionLog([NSString stringWithFormat:@"didDetectTags count=%lu", (unsigned long)tags.count]);
     self.statusLabel.text = [NSString stringWithFormat:@"检测到 %lu 张标签，正在解析……",
                              (unsigned long)tags.count];
-    for (id<NFCNDEFTag> tag in tags) {
+    for (id<NFCTag> tag in tags) {
+        [self logTagDiagnostic:tag];
         [self cardFromTag:tag completion:^(NFCCard *card) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.presentingUid && [self.presentingUid isEqualToString:card.uidRawHex]) {
@@ -134,19 +156,23 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
                     }
                 }
                 [self.navigationController pushViewController:detail animated:YES];
+                // 1 秒后恢复轮询，便于连续扫下一张卡
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    id s2 = self.session;
+                    if ([s2 respondsToSelector:@selector(restartPolling)]) {
+                        [s2 performSelector:@selector(restartPolling)];
+                    }
+                });
             });
         }];
     }
 }
 
-- (void)readerSession:(NFCNDEFReaderSession *)session
-       didDetectNDEFs:(NSArray<NFCNDEFMessage *> *)messages {
-    self.statusLabel.text = [NSString stringWithFormat:@"检测到 %lu 条 NDEF 消息",
-                             (unsigned long)messages.count];
-}
-
-- (void)readerSession:(NFCNDEFReaderSession *)session
-didInvalidateWithError:(NSError *)error {
+- (void)tagReaderSession:(NFCTagReaderSession *)session
+   didInvalidateWithError:(NSError *)error {
+    NFCAppendSessionLog([NSString stringWithFormat:@"didInvalidate error=%@ code=%ld %@",
+                         error.domain, (long)error.code, error.localizedDescription ?: @"nil"]);
     dispatch_async(dispatch_get_main_queue(), ^{
         self.session = nil;
         self.presentingUid = nil;
@@ -157,11 +183,39 @@ didInvalidateWithError:(NSError *)error {
     });
 }
 
+#pragma mark - 标签诊断日志
+
+- (void)logTagDiagnostic:(id<NFCTag>)tag {
+    NSString *cls = NSStringFromClass([tag class]);
+    NSString *uid = @"(nil)";
+    NSString *extra = @"";
+    if ([tag respondsToSelector:@selector(asNFCMiFareTag)]) {
+        id<NFCMiFareTag> mf = [tag asNFCMiFareTag];
+        if (mf) {
+            uid = NFCFormatHex(mf.identifier, YES);
+            extra = [NSString stringWithFormat:@" family=%ld", (long)mf.mifareFamily];
+        }
+    }
+    if ([uid isEqualToString:@"(nil)"] && [tag respondsToSelector:@selector(asNFCISO7816Tag)]) {
+        id<NFCISO7816Tag> iso = [tag asNFCISO7816Tag];
+        if (iso) {
+            uid = NFCFormatHex(iso.identifier, YES);
+        }
+    }
+    if ([uid isEqualToString:@"(nil)"] && [tag respondsToSelector:@selector(asNFCISO15693Tag)]) {
+        id<NFCISO15693Tag> iso15 = [tag asNFCISO15693Tag];
+        if (iso15) {
+            uid = NFCFormatHex(iso15.identifier, YES);
+        }
+    }
+    NFCAppendSessionLog([NSString stringWithFormat:@"detectTag class=%@ type=%ld uid=%@%@",
+                         cls, (long)tag.type, uid, extra]);
+}
+
 #pragma mark - 标签解析（公开 API：UID / 技术 / 类型）
 
-- (void)cardFromTag:(id<NFCNDEFTag>)ndeftag completion:(void (^)(NFCCard *))done {
-    id<NFCTag> t = (id<NFCTag>)ndeftag;
-    NSString *rawClass = NSStringFromClass([ndeftag class]);
+- (void)cardFromTag:(id<NFCTag>)t completion:(void (^)(NFCCard *))done {
+    NSString *rawClass = NSStringFromClass([t class]);
     NSString *tech = @"NFC-A（13.56MHz）";
     switch (t.type) {
         case NFCTagTypeISO15693: tech = @"NFC-V（ISO 15693）"; break;
@@ -200,7 +254,7 @@ didInvalidateWithError:(NSError *)error {
             typeName = @"NDEF Type 4 / ISO-DEP";
         }
     }
-    [ndeftag queryNDEFStatusWithCompletionHandler:^(NFCNDEFStatus status,
+    void (^makeCard)(NFCNDEFStatus, NSUInteger, NSError *) = ^(NFCNDEFStatus status,
                                                     NSUInteger capacity,
                                                     NSError *error) {
         NFCCard *card = [[NFCCard alloc] init];
@@ -231,7 +285,12 @@ didInvalidateWithError:(NSError *)error {
         card.createdAt = [fmt stringFromDate:[NSDate date]];
         card.name = card.uidHex;
         done(card);
-    }];
+    };
+    if ([t respondsToSelector:@selector(queryNDEFStatusWithCompletionHandler:)]) {
+        [(id<NFCNDEFTag>)t queryNDEFStatusWithCompletionHandler:makeCard];
+    } else {
+        makeCard(NFCNDEFStatusNotSupported, 0, nil);
+    }
 }
 
 #pragma mark - 环境探测

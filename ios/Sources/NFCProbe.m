@@ -77,7 +77,13 @@ static NSArray<NSString *> *listDir(NSString *p) {
     }
     for (NSString *cn in @[@"NFDTagEmulator", @"NFDTagEmulatorSession", @"NFDStateMachine",
                            @"NFDBridge", @"NdefTagEmulator", @"NdefTagEmulatorSession",
-                           @"TagEmulatorCore"]) {
+                           @"TagEmulatorCore",
+                           @"NFHostEmulationSessionCallbacks",
+                           @"NFSecureElementAndHostCardEmulationSession",
+                           @"NFContactlessSession", @"NFContactlessSessionCallbacks",
+                           @"NFContactlessSessionInterface", @"NFContactlessPaymentSession",
+                           @"NFCHardwareManager", @"NFCHardwareManagerInterface",
+                           @"NFCHardwareManagerCallbacks", @"NFConnectionHandoverController"]) {
         Class cls = objc_getClass(cn.UTF8String);
         if (!cls) {
             add([NSString stringWithFormat:@"class %@ -> 缺失", cn]);

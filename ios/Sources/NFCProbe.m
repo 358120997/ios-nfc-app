@@ -1,5 +1,6 @@
 #import "NFCProbe.h"
-#import <objc/runtime.h>\n#import <dlfcn.h>
+#import <objc/runtime.h>
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
@@ -86,19 +87,19 @@ static NSArray<NSString *> *listDir(NSString *p) {
         unsigned int n1 = 0;
         Method *m1 = class_copyMethodList(cls, &n1);
         for (unsigned int i = 0; i < n1; i++) {
-            const char *enc = method_copyTypeEncoding(m1[i]);
+            const char *enc = method_getTypeEncoding(m1[i]);
             add([NSString stringWithFormat:@"  -[%@ %@] %s", cn,
                  NSStringFromSelector(method_getName(m1[i])), enc ? enc : "?"]);
-            free((void *)enc);
+
         }
         free(m1);
         unsigned int n2 = 0;
         Method *m2 = class_copyMethodList(object_getClass(cls), &n2);
         for (unsigned int i = 0; i < n2; i++) {
-            const char *enc = method_copyTypeEncoding(m2[i]);
+            const char *enc = method_getTypeEncoding(m2[i]);
             add([NSString stringWithFormat:@"  +[%@ %@] %s", cn,
                  NSStringFromSelector(method_getName(m2[i])), enc ? enc : "?"]);
-            free((void *)enc);
+
         }
         free(m2);
     }

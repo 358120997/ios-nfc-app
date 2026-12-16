@@ -23,6 +23,9 @@ targets:
       base:
         ARCHS: arm64
         ONLY_ACTIVE_ARCH: "NO"
+        OTHER_LDFLAGS:
+          - -framework
+          - IOKit
 schemes:
   NFCApp:
     build:

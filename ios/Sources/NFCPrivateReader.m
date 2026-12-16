@@ -303,11 +303,15 @@ static void NFCPrivCallback(void *context, const char *name,
         {@"V5 守护进程全配置", cfgV5}, {@"V6 只给名字", cfgV6},
         {@"V7 TrollNFC式", cfgV7}, {@"V8 NULL配置", NULL},
     };
+    uint64_t *pErrSent = (uint64_t *)dlsym(_hPN548, "nfc_err");
+    PrivLog([NSString stringWithFormat:@"nfc_err 哨兵地址=%p", pErrSent]);
     for (int vi = 0; vi < 8 && !_driver; vi++) {
+        if (pErrSent) *pErrSent = 0xDEADBEEFCAFEBABEULL;
         uint8_t ok = 0xFF;
         void *drv = fnOpen(variants[vi].cfg, &ok);
-        PrivLog([NSString stringWithFormat:@"NFDriverOpen %@ -> drv=%p ok=%u",
-                 variants[vi].desc, drv, ok]);
+        uint64_t errAfter = pErrSent ? *pErrSent : 0;
+        PrivLog([NSString stringWithFormat:@"NFDriverOpen %@ -> drv=%p ok=%u nfc_err=%#llx low32=%u",
+                 variants[vi].desc, drv, ok, errAfter, (unsigned)(errAfter & 0xFFFFFFFFu)]);
         if (drv) {
             _driver = drv;
             if (ok == 0) PrivLog(@"注意：ok=0 但句柄非空，继续尝试");
@@ -328,9 +332,11 @@ static void NFCPrivCallback(void *context, const char *name,
         memcpy(cfg + 24, &fl, 8);
         dispatch_async(dispatch_get_main_queue(), ^{
             PrivLog(@"主线程重试：块已执行，准备调用 Open");
+            if (pErrSent) *pErrSent = 0xDEADBEEFCAFEBABEULL;
             uint8_t ok2 = 0xFF;
             void *drv2 = openFn(cfg, &ok2);
-            PrivLog([NSString stringWithFormat:@"主线程重试 Open -> drv=%p ok=%u", drv2, ok2]);
+            uint64_t err3 = pErrSent ? *pErrSent : 0;
+            PrivLog([NSString stringWithFormat:@"主线程重试 Open -> drv=%p ok=%u nfc_err=%#llx", drv2, ok2, err3]);
             free(cfg);
         });
     }

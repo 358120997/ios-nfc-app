@@ -1,0 +1,12 @@
+name: Probe macOS Labels
+on:
+  workflow_dispatch:
+jobs:
+  probe-15:
+    runs-on: macos-15
+    steps:
+      - run: echo probe-15 ok; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
+  probe-latest:
+    runs-on: macos-latest
+    steps:
+      - run: echo probe-latest ok; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; sw_vers

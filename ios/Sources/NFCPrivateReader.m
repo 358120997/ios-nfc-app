@@ -373,7 +373,7 @@ static void NFCPrivCallback(void *context, const char *name,
                 [hex appendFormat:@"%02x", code[i + j]];
             [hex appendString:@"\n"];
         }
-        PrivLog(@"----- NFDriverOpen 机器码 dump（每行32字节）-----\n%@", hex);
+        PrivLog([NSString stringWithFormat:@"----- NFDriverOpen 机器码 dump（每行32字节）-----\n%@", hex]);
     }
     PrivLog(@"===== 诊断结束 =====");
 }

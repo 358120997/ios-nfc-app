@@ -101,7 +101,14 @@ static void PatchOpenSaveStatus(uintptr_t fnOpen, uintptr_t errAddr) {
     uint32_t iAdrp = 0x90000000u | ((uint32_t)immlo << 29) | ((uint32_t)immhi << 5) | 16u;
     uint32_t iAdd  = 0x91000000u | ((uint32_t)(errAddr & 0xFFF) << 10) | (16u << 5) | 16u;
     uint32_t iStr  = 0xF9000000u | (16u << 5);        // str x0, [x16]
-    int64_t boff = ((int64_t)tgt - (int64_t)p) >> 2;
+    // B 的偏移相对「B 自身所在地址」（w[4] = p+12），上一版误用 p 导致落点偏 +12 字节，
+    // 跳过了 ldr x0,[x23] 直接落在 cbz x0 上，把 status 当指针解引用而崩溃。
+    uintptr_t bAddr = p + 12;
+    int64_t boff = ((int64_t)tgt - (int64_t)bAddr) >> 2;
+    if (boff < -0x2000000 || boff > 0x1FFFFFF) {
+        PrivLog([NSString stringWithFormat:@"patch skipped: b 偏移 %lld 超出 26 位范围", boff]);
+        return;
+    }
     uint32_t iB   = 0x14000000u | ((uint32_t)boff & 0x3FFFFFFu);
     // 写入前自检：把 iAdrp 按机器解码规则还原，必须精确回到 errAddr 所在页
     {
@@ -109,10 +116,15 @@ static void PatchOpenSaveStatus(uintptr_t fnOpen, uintptr_t errAddr) {
         if (d21 & (1LL << 20)) d21 |= ~((1LL << 21) - 1);   // 符号扩展
         uint64_t gotPage = (uint64_t)((int64_t)(p & ~0xFFFULL) + (d21 << 12));
         uint64_t wantPage = errAddr & ~0xFFFULL;
-        PrivLog([NSString stringWithFormat:@"adrp 自检: 解码页=%#llx 期望=%#llx %@",
+        int64_t bImm = (int64_t)iB & 0x3FFFFFFu;
+        if (bImm & (1LL << 25)) bImm |= ~((1LL << 26) - 1);   // 符号扩展
+        uint64_t gotB = (uint64_t)((int64_t)(p + 12) + (bImm << 2));
+        PrivLog([NSString stringWithFormat:@"自检: adrp页=%#llx/%#llx %@ b落点=%#llx/%#llx %@",
                  (unsigned long long)gotPage, (unsigned long long)wantPage,
-                 gotPage == wantPage ? @"一致" : @"不一致-放弃写入"]);
-        if (gotPage != wantPage) return;
+                 gotPage == wantPage ? @"ok" : @"BAD",
+                 (unsigned long long)gotB, (unsigned long long)tgt,
+                 gotB == tgt ? @"ok" : @"BAD"]);
+        if (gotPage != wantPage || gotB != tgt) return;
     }
     uintptr_t page = p & ~0x3FFFULL;
     // iOS 17.1 库 __TEXT 页 mprotect 被拒 EACCES；

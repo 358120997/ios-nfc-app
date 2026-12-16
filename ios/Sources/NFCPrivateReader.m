@@ -445,11 +445,16 @@ static void NFCPrivCallback(void *context, const char *name,
         }
         const char *nm = "?";
         if (slot) {
-            void *target = *(void **)slot;
+            // adrp+add 形态：slot 即目标函数地址；ldr 形态：slot 内是指针
+            void *target = (void *)slot;
             Dl_info di; memset(&di, 0, sizeof(di));
             if (dladdr(target, &di) && di.dli_sname) nm = di.dli_sname;
-            [out appendFormat:@"\n%@ stub=%p slot=%#llx target=%p 符号=%s",
-             @(stubs[i].label), p, slot, target, nm];
+            const char *nm2 = "?";
+            void *inner = *(void **)slot;
+            Dl_info di2; memset(&di2, 0, sizeof(di2));
+            if (dladdr(inner, &di2) && di2.dli_sname) nm2 = di2.dli_sname;
+            [out appendFormat:@"\n%@ stub=%p addr=%#llx 直解=%s 内容解=%s",
+             @(stubs[i].label), p, slot, nm, nm2];
         } else {
             [out appendFormat:@"\n%@ stub=%p slot解析失败", @(stubs[i].label), p];
         }

@@ -1,0 +1,67 @@
+name: Build TrollStore IPA
+
+# Windows 无 Mac 时的云构建通道：GitHub Actions 提供带 Xcode 的 macOS runner。
+# TrollStore 走 CoreTrust 绕过，不需要 Apple 开发者账号、证书或描述文件：
+# CODE_SIGNING_ALLOWED=NO 归档，再用 ldid 做 ad-hoc 预签，见 tools/build_ios.sh。
+# 只保留 workflow_dispatch —— push + dispatch 会把同一份代码跑两遍，白烧 macOS 分钟。
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: "App / scheme 名（默认读 ios/project.yml 的 name）"
+        required: false
+        default: "NFCApp"
+        type: string
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          swift --version
+          python3 --version
+
+      - name: Install build tools
+        run: |
+          set -e
+          for tool in xcodegen ldid; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+
+      - name: Build unsigned archive and IPA
+        run: |
+          mkdir -p build
+          set -o pipefail
+          APP_NAME="${{ inputs.app_name }}" bash tools/build_ios.sh 2>&1 | tee build/ios-build.log
+
+      - name: Inspect IPA
+        run: |
+          ls -lh build/ios/*.trollstore.ipa
+          unzip -l build/ios/*.trollstore.ipa | head -25
+          shasum -a 256 build/ios/*.trollstore.ipa
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-log
+          path: build/ios-build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: trollstore-ipa
+          path: build/ios/*.trollstore.ipa
+          if-no-files-found: error
+          retention-days: 14

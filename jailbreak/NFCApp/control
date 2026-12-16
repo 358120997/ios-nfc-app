@@ -1,0 +1,9 @@
+Package: com.wangfei.iosnfc.nfcapp
+Name: NFC App
+Depends: firmware (>= 14.0)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: NFC reader/writer and card emulation (Aemulo-style)
+Maintainer: wangfei
+Author: wangfei
+Section: Applications

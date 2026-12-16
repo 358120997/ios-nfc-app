@@ -1,0 +1,9 @@
+Package: com.wangfei.iosnfc.nfcd
+Name: NFCDaemon
+Depends: firmware (>= 14.0)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: NFC engine daemon (phase 2): low-level NFC access, card emulation, field detection
+Maintainer: wangfei
+Author: wangfei
+Section: System

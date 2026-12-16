@@ -455,7 +455,7 @@ static void NFCPrivCallback(void *context, const char *name,
     void *(*allocStub)(uint64_t, uint64_t) = (void *(*)(uint64_t, uint64_t))(void *)(base + 0x30877A4);
     void *r1 = allocStub(0x108, 0x010d00803a3dd8f1ULL);
     PrivLog([NSString stringWithFormat:@"直调 allocStub(0x108,magic1)=%p", r1]);
-    void *r2 = allocStub(0x460, 0x010a00800000032dcb73ULL);
+    void *r2 = allocStub(0x460, 0x010a0080032dcb73ULL);
     PrivLog([NSString stringWithFormat:@"直调 allocStub(0x460,magic2)=%p", r2]);
     void *(*defaultStub)(void) = (void *(*)(void))(void *)(base + 0x3087444);
     void *r3 = defaultStub();

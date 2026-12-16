@@ -1,6 +1,9 @@
 ﻿#import "NFCPrivateReader.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <sys/stat.h>
 #import <stdint.h>
 #import <string.h>
 
@@ -272,12 +275,22 @@ static void NFCPrivCallback(void *context, const char *name,
     memcpy(cfgV3 + 24, &flags80, 8);
     uint8_t cfgV4[96]; memcpy(cfgV4, cfgV1, sizeof(cfgV4));
     memcpy(cfgV4 + 24, &flags80, 8);
+    // V5：完全模仿 Apple 守护进程 _getDriverConfig（名字+flags|0x80000+轮询周期）
+    uint8_t cfgV5[96]; memset(cfgV5, 0, sizeof(cfgV5));
+    memcpy(cfgV5 + 0, &devPtr, 8);
+    uint32_t pollPeriod = 100;
+    memcpy(cfgV5 + 24, &flags80, 8);
+    memcpy(cfgV5 + 32, &pollPeriod, 4);
+    // V6：只给名字
+    uint8_t cfgV6[96]; memset(cfgV6, 0, sizeof(cfgV6));
+    memcpy(cfgV6 + 0, &devPtr, 8);
 
-    struct { NSString *desc; uint8_t *cfg; } variants[4] = {
+    struct { NSString *desc; uint8_t *cfg; } variants[6] = {
         {@"V1 全零", cfgV1}, {@"V2 +24=空函数", cfgV2},
         {@"V3 设备名+flags", cfgV3}, {@"V4 +24=0x80000", cfgV4},
+        {@"V5 守护进程全配置", cfgV5}, {@"V6 只给名字", cfgV6},
     };
-    for (int vi = 0; vi < 4 && !_driver; vi++) {
+    for (int vi = 0; vi < 6 && !_driver; vi++) {
         uint8_t ok = 0xFF;
         void *drv = fnOpen(variants[vi].cfg, &ok);
         PrivLog([NSString stringWithFormat:@"NFDriverOpen %@ -> drv=%p ok=%u",
@@ -290,8 +303,10 @@ static void NFCPrivCallback(void *context, const char *name,
     if (!_driver) {
         _running = NO;
         [self status:@"NFDriverOpen 全部变体失败（详见日志）"];
+        [self diagOpenFailure:fnOpen cfgV1:cfgV1];
         return;
     }
+    // 参数顺序交换试验（V7/V8 仅在前面全失败时才有意义，这里放兜底分支前无必要，略）
     // 注册 0..31 全部槽位回调（统一日志；槽 11 疑似 TagsDetected）
     for (uint32_t slot = 0; slot <= 31; slot++) {
         fnSetCb(_driver, slot, (void *)&NFCPrivCallback, (__bridge void *)self);
@@ -307,6 +322,60 @@ static void NFCPrivCallback(void *context, const char *name,
         [self status:@"私有栈已启动，请把门禁卡贴近手机背面顶部"];
     });
     PrivLog(@"私有栈启动完成，等待贴卡");
+}
+
+
+// ---------------------------------------------------------------------------
+// 诊断：Open 全失败时收集系统状态 + dump NFDriverOpen 实现机器码
+// ---------------------------------------------------------------------------
+- (void)diagOpenFailure:(void *)fnOpen cfgV1:(uint8_t *)cfgV1 {
+    PrivLog(@"===== 诊断开始 =====");
+    // 1) /dev 节点探测
+    const char *nodes[] = {"/dev/spmi.nfc", "/dev/nfc.log", "/dev/tty.stockholm"};
+    for (int i = 0; i < 3; i++) {
+        struct stat st;
+        int rc = stat(nodes[i], &st);
+        int en = errno;
+        int fd = (rc == 0) ? open(nodes[i], O_RDWR) : -1;
+        int en2 = errno;
+        PrivLog([NSString stringWithFormat:@"节点 %s stat rc=%d errno=%d openfd=%d errno=%d",
+                 nodes[i], rc, en, fd, fd >= 0 ? 0 : en2]);
+        if (fd >= 0) close(fd);
+    }
+    // 2) nfc_err 符号：先看内容再决定怎么用
+    void *pErr = dlsym(_hPN548, "nfc_err");
+    PrivLog([NSString stringWithFormat:@"nfc_err 符号=%p", pErr]);
+    if (pErr) {
+        uint64_t v = 0; memcpy(&v, pErr, 8);
+        PrivLog([NSString stringWithFormat:@"nfc_err 处 8 字节值=%#llx", v]);
+        if (v > 0x100000000ULL) { // 像个指针，尝试当字符串读
+            const char *s = (const char *)(uintptr_t)v;
+            PrivLog([NSString stringWithFormat:@"nfc_err 指针内容=%s", s]);
+        }
+    }
+    // 3) NFDriverGetControllerInfo（硬件在位探测）
+    void *pCI = dlsym(_hPN548, "NFDriverGetControllerInfo");
+    if (pCI) {
+        uint32_t buf[8]; memset(buf, 0, sizeof(buf));
+        uint32_t (*f)(uint32_t *) = (uint32_t (*)(uint32_t *))pCI;
+        uint32_t r = f(buf);
+        PrivLog([NSString stringWithFormat:@"GetControllerInfo r=%u buf=%u %u %u %u %u",
+                 r, buf[0], buf[1], buf[2], buf[3], buf[4]]);
+    } else {
+        PrivLog(@"GetControllerInfo 符号缺失");
+    }
+    // 4) dump NFDriverOpen 实现前 2048 字节机器码
+    if (fnOpen) {
+        const uint8_t *code = (const uint8_t *)fnOpen;
+        NSMutableString *hex = [NSMutableString stringWithString:@""];
+        for (int i = 0; i < 2048; i += 32) {
+            for (int j = 0; j < 32; j++)
+                [hex appendFormat:@"%02x", code[i + j]];
+            [hex appendString:@"\n"];
+        }
+        PrivLog(@"----- NFDriverOpen 机器码 dump（每行32字节）-----\n%@", hex);
+    }
+    PrivLog(@"===== 诊断结束 =====");
 }
 
 - (void)stop {

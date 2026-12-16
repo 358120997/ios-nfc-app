@@ -2,14 +2,20 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>get-task-allow</key>
-	<true/>
-	<key>platform-application</key>
-	<true/>
+	<key>application-identifier</key>
+	<string>Q7W4N2F8XK.com.wangfei.iosnfc.nfcapp</string>
 	<key>com.apple.developer.nfc.readersession.formats</key>
 	<array>
 		<string>NDEF</string>
 		<string>TAG</string>
 	</array>
+	<key>com.apple.nfcd.event.notification</key>
+	<true/>
+	<key>com.apple.nfcd.xpc.homed.uaevents</key>
+	<true/>
+	<key>jb.pmap_cs.custom_trust</key>
+	<string>PMAP_CS_APP_STORE</string>
+	<key>platform-application</key>
+	<true/>
 </dict>
 </plist>

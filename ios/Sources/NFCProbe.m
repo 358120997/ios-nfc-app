@@ -4,6 +4,9 @@
 #import <mach-o/dyld.h>
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
+#import <Security/Security.h>
+#import <sys/codesign.h>
+#import <unistd.h>
 
 static BOOL fileExists(NSString *p) {
     return [[NSFileManager defaultManager] fileExistsAtPath:p];
@@ -117,6 +120,84 @@ static NSArray<NSString *> *listDir(NSString *p) {
         add([NSString stringWithFormat:@"dlsym %@ -> %@", sym,
              dlsym(RTLD_DEFAULT, sym.UTF8String) ? @"OK" : @"缺失"]);
     }
+    add(@"== 运行时 entitlement 自检（SecTask 实读）==");
+    SecTaskRef task = SecTaskCreateFromSelf(NULL);
+    add([NSString stringWithFormat:@"SecTaskCreateFromSelf -> %@", task ? @"OK" : @"NULL"]);
+    if (task) {
+        NSArray<NSString *> *keys = @[
+            @"com.apple.developer.nfc.readersession.formats",
+            @"application-identifier",
+            @"com.apple.nfcd.event.notification",
+            @"com.apple.nfcd.xpc.homed.uaevents",
+            @"jb.pmap_cs.custom_trust",
+            @"platform-application",
+            @"get-task-allow",
+        ];
+        for (NSString *k in keys) {
+            CFErrorRef cerr = NULL;
+            CFTypeRef v = SecTaskCopyValueForEntitlement(task, (__bridge CFStringRef)k, &cerr);
+            NSString *desc = @"(缺失)";
+            if (v) {
+                if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+                    desc = CFBooleanGetValue((CFBooleanRef)v) ? @"true" : @"false";
+                } else if (CFGetTypeID(v) == CFStringGetTypeID()) {
+                    desc = [NSString stringWithFormat:@"string: %@", (__bridge NSString *)v];
+                } else if (CFGetTypeID(v) == CFArrayGetTypeID()) {
+                    CFArrayRef arr = (CFArrayRef)v;
+                    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+                    for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+                        CFTypeRef item = CFArrayGetValueAtIndex(arr, i);
+                        if (CFGetTypeID(item) == CFStringGetTypeID()) {
+                            [parts addObject:(__bridge NSString *)item];
+                        } else {
+                            [parts addObject:(__bridge_transfer NSString *)CFCopyDescription(item)];
+                        }
+                    }
+                    desc = [NSString stringWithFormat:@"array: [%@]", [parts componentsJoinedByString:@", "]];
+                } else {
+                    desc = [NSString stringWithFormat:@"other: %@", (__bridge_transfer NSString *)CFCopyDescription(v)];
+                }
+                CFRelease(v);
+            }
+            add([NSString stringWithFormat:@"%@ = %@", k, desc]);
+        }
+    }
+    uint32_t csFlags = 0;
+    int csRc = csops(getpid(), CS_OPS_STATUS, &csFlags, sizeof(csFlags));
+    add([NSString stringWithFormat:@"csops(CS_OPS_STATUS) rc=%d flags=0x%x", csRc, csFlags]);
+
+    add(@"== 主可执行文件与内嵌 entitlements 片段 ==");
+    NSString *exePath = [NSBundle mainBundle].executablePath;
+    add([NSString stringWithFormat:@"路径: %@", exePath]);
+    NSData *exeData = [NSData dataWithContentsOfFile:exePath];
+    add([NSString stringWithFormat:@"大小: %lu 字节", (unsigned long)exeData.length]);
+    if (exeData.length > 0) {
+        const unsigned char *b = exeData.bytes;
+        NSUInteger n = exeData.length;
+        const char needle[] = "<!DOCTYPE plist";
+        NSUInteger nlen = sizeof(needle) - 1;
+        NSUInteger found = NSNotFound;
+        for (NSUInteger i = 0; i + nlen <= n; i++) {
+            if (memcmp(b + i, needle, nlen) == 0) { found = i; break; }
+        }
+        if (found != NSNotFound) {
+            NSString *tailStr = [[NSString alloc] initWithBytes:b + found length:n - found
+                                                       encoding:NSUTF8StringEncoding];
+            if (tailStr) {
+                NSRange close = [tailStr rangeOfString:@"</plist>"];
+                NSUInteger len = (close.location != NSNotFound)
+                    ? close.location + close.length
+                    : MIN(tailStr.length, (NSUInteger)800);
+                add([NSString stringWithFormat:@"内嵌 plist 片段（%lu 字符）: %@",
+                     (unsigned long)len, [tailStr substringToIndex:len]]);
+            } else {
+                add(@"内嵌 plist 片段: UTF-8 解码失败");
+            }
+        } else {
+            add(@"内嵌 plist 片段: 二进制中未找到 <!DOCTYPE plist");
+        }
+    }
+
     add(@"== 候选 NFC 守护进程 ==");
     for (NSString *d in @[@"nfcassertiond", @"nknd", @"nfcd", @"nfc"]) {
         for (NSString *base in @[@"/usr/libexec", @"/var/jb/usr/libexec"]) {

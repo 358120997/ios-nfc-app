@@ -242,3 +242,28 @@
 **设备连通性**：iPhone = 192.168.0.121（路由器 DHCP 租约 ca:6e:72:f3:86:18），
 锁屏休眠时 Windows 侧 ping/TCP 全静默属正常；用户确认**未装 OpenSSH**。
 第二阶段（daemon 安装 + 私有栈探测 + 真机日志）必须 SSH；扫描版装机不需要。
+
+---
+
+## I. 第二轮云构建成功 + App 新形态（2026-12-16 12:41）
+
+**run 49719961569（commit bd6ccea）全绿**：编译/归档/actool/ldid/校验/上传全过。
+
+| 项目 | 值 |
+|---|---|
+| 产物 | `outputs/NFCApp.ipa`（126,207 字节） |
+| sha256 | 0325de0108ef991404bdc5e7f200705892204fb2ec2bf7469d0237c69d965f9e |
+| 包级校验 | Info.plist（bundle id / 0.1.0 / 文件共享 / AppIcon）、Assets.car、arm64 二进制 全过 |
+
+**两次编译失败修复**：
+1. NFCProbe.m 无外括号消息链 `[x y] z:w` → clang "expected ':'" → 改中间变量。
+2. NFCMainViewController.m 点语法带多参数 `self.tableView.registerClass(...forCellReuseIdentifier:...)`
+   → 改方括号消息形式。
+
+**新形态（对齐用户截图）**：扫描 → 解析（UID/技术/类型/NDEF，全公开 API）→ 标签详情页
+（标识符/名称/来源/创建于/技术/类型/NDEF/原始类名/UID 连续）→ 收藏（Documents/cards.plist）；
+主界面含"环境探测"按钮（越狱私有栈诊断，写 Documents/NFC环境探测.txt，无需 SSH）。
+全中文 UI 与注释。
+
+**待办**：① 用户装 OpenSSH（第二阶段必需）；② 确认是否有 TrollStore（决定 IPA 装机路径）；
+③ 第二阶段 NFCDaemon 模拟引擎（UID 型确认后可做，难度中）。

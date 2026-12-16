@@ -119,9 +119,9 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
     // 原始标签会话：可发现 MIFARE / ISO7816 / 15693 裸卡（含无 NDEF 的 Type 2 门禁卡）
     NFCPollingOption poll = (NFCPollingISO14443 | NFCPollingISO15693 | NFCPollingISO18092);
     NFCTagReaderSession *session =
-        [[NFCTagReaderSession alloc] initWithDelegate:self
-                                                 queue:dispatch_get_main_queue()
-                                         pollingOption:poll];
+        [[NFCTagReaderSession alloc] initWithPollingOption:poll
+                                                  delegate:self
+                                                     queue:dispatch_get_main_queue()];
     self.session = session;
     [session beginSession];
     NFCAppendSessionLog([NSString stringWithFormat:@"beginSession delegate=%p", (void *)self]);

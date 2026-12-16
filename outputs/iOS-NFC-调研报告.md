@@ -267,3 +267,36 @@
 
 **待办**：① 用户装 OpenSSH（第二阶段必需）；② 确认是否有 TrollStore（决定 IPA 装机路径）；
 ③ 第二阶段 NFCDaemon 模拟引擎（UID 型确认后可做，难度中）。
+---
+
+## J. 扫描失败根因定位：NDEF 会话不上报 Type 2 裸卡（2026-12-16 13:20）
+
+**现象**：e1f9d8a 包（TrollStore 装机）系统"已准备好扫描"面板正常（会话存活、在轮询），
+门禁卡贴卡无任何回调；用户已点"环境探测"，容器内 `NFC环境探测.txt` 已读回（见上轮）。
+
+**卡指纹**（TrollNFC 标签详情截图）：UID `80:42:BB:24`、技术 `NFC_RF_TECHNOLOGY_A`、
+类型 **NFC Type 2（ISO 14443-3A）**、无加密 → 无 NDEF 消息的裸卡。
+
+**根因**：公开 `NFCNDEFReaderSession` 只在 NDEF 层上报标签；Type 2 裸卡（无 NDEF TLV）
+不触发 `didDetectTags/didDetectNDEFs`。TrollNFC 走私有栈（NFDriver C API，读器层）所以能扫。
+
+**17.1 SDK 公开头文件核对**（xybp888 iOS-SDKs iPhoneOS17.1.sdk）：
+- 正解 = `NFCTagReaderSession`（iOS 13+ 原始标签会话）+ `NFCPollingISO14443|15693|18092`；
+  检出返回 `NFCTag`，MiFare 家族含 `NFCMiFareUltralight`（Type 2 系），
+  `NFCMiFareTag.identifier` 直接给 UID，无需 NDEF。
+- 前提 entitlement `com.apple.developer.nfc.readersession.formats`（含 `TAG`）
+  + Info.plist 非空 `NFCReaderUsageDescription`；仓库二者俱备，云构建 ldid 预签写入。
+- 头文件另证：`NFCISO7816Tag` 路径需 `iso7816.select-identifiers`（AID 白名单），
+  Type 2/MiFare 路径不需要。
+
+**修复（commit 9f9d526，run 49725826368）**：
+1. 扫描会话 `NFCNDEFReaderSession` → `NFCTagReaderSession`（polling A/B+15693+FeliCa）。
+2. 新增 `logTagDiagnostic`：每次检出写 `Documents/nfc_session_log.txt`
+   （rawClass / NFCTagType / UID / mifareFamily），会话生命周期全埋点。
+3. `cardFromTag` 改收 `id<NFCTag>`；无 NDEF 接口的标签直接建卡（ndefStatus=不支持）。
+4. 检出后 1 秒 `restartPolling`，支持连续扫卡。
+
+**验证判据**（装机后 SSH 读 nfc_session_log.txt）：
+- 出现 `detectTag class=... uid=80:42:BB:24...` → 修复生效；
+- `didInvalidate ... code=1`（SecurityViolation）→ entitlement 未被 TrollStore 保留，另处理；
+- 仍零回调 → 读器层问题，进第二阶段私有栈（NFDriver C API，dlsym 已验证存在）。

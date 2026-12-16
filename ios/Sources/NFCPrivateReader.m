@@ -357,12 +357,12 @@ static void NFCPrivCallback(void *context, const char *name,
     if (fnOpen) {
         const uint8_t *code = (const uint8_t *)fnOpen;
         NSMutableString *hex = [NSMutableString stringWithString:@""];
-        for (int i = 0; i < 2048; i += 32) {
+        for (int i = 0; i < 12288; i += 32) {
             for (int j = 0; j < 32; j++)
                 [hex appendFormat:@"%02x", code[i + j]];
             [hex appendString:@"\n"];
         }
-        PrivLog([NSString stringWithFormat:@"----- NFDriverOpen 机器码 dump（每行32字节）-----\n%@", hex]);
+        PrivLog([NSString stringWithFormat:@"----- NFDriverOpen 机器码 dump 12KB（每行32字节）-----\n%@", hex]);
     }
     // 3) NFDriverGetControllerInfo（硬件在位探测）
     void *pCI = dlsym(_hPN548, "NFDriverGetControllerInfo");

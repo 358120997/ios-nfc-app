@@ -7,6 +7,7 @@
 #import <stdint.h>
 #import <string.h>
 #import <sys/mman.h>
+#import <mach/mach.h>
 #import <IOKit/IOKitLib.h>
 
 // ---------------------------------------------------------------------------
@@ -97,8 +98,21 @@ static void PatchOpenSaveStatus(uintptr_t fnOpen, uintptr_t errAddr) {
     int64_t boff = ((int64_t)tgt - (int64_t)p) >> 2;
     uint32_t iB   = 0x14000000u | ((uint32_t)boff & 0x3FFFFFFu);
     uintptr_t page = p & ~0x3FFFULL;
-    if (mprotect((void *)page, 0x8000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        PrivLog([NSString stringWithFormat:@"patch failed: mprotect errno=%d", errno]);
+    // iOS 17.1 库 __TEXT 页 mprotect 被拒 EACCES；
+    // vm_protect + VM_PROT_COPY 让该页变为私有的写时复制副本，绕开签名页限制。
+    vm_address_t vaddr = (vm_address_t)page;
+    kern_return_t kr = vm_protect(mach_task_self(), vaddr, 0x8000, FALSE,
+                                  VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    PrivLog([NSString stringWithFormat:@"vm_protect(COPY) kr=%d %s",
+             kr, mach_error_string(kr) ? mach_error_string(kr) : "?"]);
+    if (kr != KERN_SUCCESS) {
+        kr = vm_protect(mach_task_self(), vaddr, 0x8000, FALSE,
+                        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
+        PrivLog([NSString stringWithFormat:@"vm_protect(RWX) kr=%d %s",
+                 kr, mach_error_string(kr) ? mach_error_string(kr) : "?"]);
+    }
+    if (kr != KERN_SUCCESS) {
+        PrivLog([NSString stringWithFormat:@"patch failed: vm_protect 两法均失败 kr=%d", kr]);
         return;
     }
     w[1] = iAdrp; w[2] = iAdd; w[3] = iStr; w[4] = iB;
@@ -609,10 +623,10 @@ static void DumpRegionScanGOT(const uint8_t *rg, size_t len, uintptr_t regionBas
         }
         PrivLog([NSString stringWithFormat:@"===== 助手stub名字 =====%@", out]);
     }
-    // 2) 异步块 invoke（0x2217A5D68）区域 dump + GOT 解析
-    DumpRegionScanGOT((const uint8_t *)(base + 0x1DA94), 0x600, base + 0x1DA94, @"异步块invoke区");
-    // 3) 完成函数（0x2217AE250）dump + GOT 解析
-    DumpRegionScanGOT((const uint8_t *)(base + 0x226E4), 0x180, base + 0x226E4, @"完成函数区");
+    // 2) 异步块 invoke（0x2217A5D68 = base+0x1A1FC）区域 dump + GOT 解析
+    DumpRegionScanGOT((const uint8_t *)(base + 0x1A1FC), 0x600, base + 0x1A1FC, @"异步块invoke区");
+    // 3) 完成函数（0x22177C828 = base-0xF344，strb 只写 status 低1字节处）dump + GOT 解析
+    DumpRegionScanGOT((const uint8_t *)(base - 0xF344), 0x180, base - 0xF344, @"完成函数区");
     // 4) c934 尾部（0x22177CC00 起，前次 dump 未覆盖）
     DumpRegionScanGOT((const uint8_t *)(base - 0xEF6C), 0x180, base - 0xEF6C, @"c934尾部");
     // 5) 硬件链路探测：MW 版本 / 默认接口类型 / IOKit 服务存在性
@@ -648,7 +662,10 @@ static void DumpRegionScanGOT(const uint8_t *rg, size_t len, uintptr_t regionBas
         PrivLog([NSString stringWithFormat:@"直调复现：obj=%p ctx=%p", obj, ctx]);
         if (ctx) {
             c88c(ctx, 2.0);
-            PrivLog(@"即将 c934（2秒超时）…");
+            // c88c 是对 deadline 的累加而非重置，c934 入口又会 +60 秒；
+            // 先回拨 61 秒使最终超时约 1 秒，避免上一轮 62 秒卡死假象。
+            c88c(ctx, -61.0);
+            PrivLog(@"即将 c934（约1秒超时）…");
             void *st = c934(ctx);
             uint32_t first = 0; memcpy(&first, ctx, 4);
             PrivLog([NSString stringWithFormat:@"c934=%p 调用后首字=%u", st, first]);

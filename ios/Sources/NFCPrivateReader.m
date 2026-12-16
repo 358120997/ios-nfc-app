@@ -89,14 +89,31 @@ static void PatchOpenSaveStatus(uintptr_t fnOpen, uintptr_t errAddr) {
              w[0], w[1], w[2], w[3], w[4], (unsigned long long)errAddr]);
     uintptr_t p    = fnOpen + 0x5B4;
     uintptr_t tgt  = fnOpen + 0x5E4;                  // 0x22178c150
-    int64_t imm = (int64_t)(errAddr & ~0xFFFULL) - (int64_t)(p & ~0xFFFULL);
-    int64_t immlo = imm & 3;
-    int64_t immhi = (imm >> 2) & 0x7FFFF;
+    // adrp 立即数以「4KB 页」为单位：先求页差（字节差>>12），再拆 immlo(2位)/immhi(19位)。
+    // 上一版把字节差直接拆位，页偏移少乘了 1<<12，str 写到未映射地址导致崩溃。
+    int64_t pageDiff = ((int64_t)(errAddr & ~0xFFFULL) - (int64_t)(p & ~0xFFFULL)) >> 12;
+    if (pageDiff < -0x100000 || pageDiff > 0xFFFFF) {
+        PrivLog([NSString stringWithFormat:@"patch skipped: 页差 %lld 超出 adrp 21 位范围", pageDiff]);
+        return;
+    }
+    int64_t immlo = pageDiff & 3;
+    int64_t immhi = (pageDiff >> 2) & 0x7FFFF;
     uint32_t iAdrp = 0x90000000u | ((uint32_t)immlo << 29) | ((uint32_t)immhi << 5) | 16u;
     uint32_t iAdd  = 0x91000000u | ((uint32_t)(errAddr & 0xFFF) << 10) | (16u << 5) | 16u;
     uint32_t iStr  = 0xF9000000u | (16u << 5);        // str x0, [x16]
     int64_t boff = ((int64_t)tgt - (int64_t)p) >> 2;
     uint32_t iB   = 0x14000000u | ((uint32_t)boff & 0x3FFFFFFu);
+    // 写入前自检：把 iAdrp 按机器解码规则还原，必须精确回到 errAddr 所在页
+    {
+        int64_t d21 = ((((int64_t)iAdrp >> 5) & 0x7FFFF) << 2) | (((int64_t)iAdrp >> 29) & 3);
+        if (d21 & (1LL << 20)) d21 |= ~((1LL << 21) - 1);   // 符号扩展
+        uint64_t gotPage = (uint64_t)((int64_t)(p & ~0xFFFULL) + (d21 << 12));
+        uint64_t wantPage = errAddr & ~0xFFFULL;
+        PrivLog([NSString stringWithFormat:@"adrp 自检: 解码页=%#llx 期望=%#llx %@",
+                 (unsigned long long)gotPage, (unsigned long long)wantPage,
+                 gotPage == wantPage ? @"一致" : @"不一致-放弃写入"]);
+        if (gotPage != wantPage) return;
+    }
     uintptr_t page = p & ~0x3FFFULL;
     // iOS 17.1 库 __TEXT 页 mprotect 被拒 EACCES；
     // vm_protect + VM_PROT_COPY 让该页变为私有的写时复制副本，绕开签名页限制。

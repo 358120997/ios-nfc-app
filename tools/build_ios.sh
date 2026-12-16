@@ -74,11 +74,21 @@ fi
 echo "==> 校验 entitlements 已进签名"
 if command -v codesign >/dev/null 2>&1; then
   ENT_XML="$(codesign -d --entitlements - "$MAIN_BIN" 2>/dev/null || true)"
-  printf '%s' "$ENT_XML" | grep -q "com.apple.developer.nfc.readersession.formats" \
-    || { echo "entitlement 校验失败：签名缺 formats 键" >&2; exit 1; }
-  printf '%s' "$ENT_XML" | grep -q "<string>TAG</string>" \
-    || { echo "entitlement 校验失败：formats 缺 TAG" >&2; exit 1; }
-  echo "  entitlement 校验 OK"
+  printf '%s' "$ENT_XML" | python3 -c '
+import plistlib, sys
+raw = sys.stdin.read()
+try:
+    d = plistlib.loads(raw.encode())
+except Exception as e:
+    print("entitlement 读回解析失败:", e, file=sys.stderr)
+    print(raw[:800], file=sys.stderr)
+    sys.exit(1)
+fmt = d.get("com.apple.developer.nfc.readersession.formats")
+if not fmt or "TAG" not in fmt or "NDEF" not in fmt:
+    print("entitlement 校验失败: formats =", fmt, file=sys.stderr)
+    sys.exit(1)
+print("  entitlement 校验 OK:", fmt)
+' || { echo "entitlement 校验失败（详见上方读回内容）" >&2; exit 1; }
 fi
 
 echo "==> 写入最终 Info.plist"

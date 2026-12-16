@@ -426,6 +426,15 @@ static void NFCPrivCallback(void *context, const char *name,
                 adrpPage = (uint64_t)((int64_t)(base + stubs[i].off + (uint64_t)j * 4) & ~0xFFFULL) + ((uint64_t)imm << 12);
                 adrpReg = w & 0x1F;
                 haveAdrp = 1;
+            } else if (haveAdrp && (w & 0xFF800000u) == 0x91000000u) { // add x,[x,#imm]
+                uint32_t b = w & 0x1F;
+                uint32_t rn = (w >> 5) & 0x1F;
+                if (b == adrpReg && rn == adrpReg) {
+                    uint64_t imm12 = (w >> 10) & 0xFFF;
+                    if (w & (1u << 22)) imm12 <<= 12;
+                    slot = adrpPage + imm12;
+                    break;
+                }
             } else if (haveAdrp && (w & 0xFFC00000u) == 0xF9400000u) { // ldr x,[x,#imm]
                 uint32_t b = w & 0x1F;
                 if (b == adrpReg) {
@@ -450,6 +459,32 @@ static void NFCPrivCallback(void *context, const char *name,
     for (int i = 0; i < (int)(sizeof(stubs)/sizeof(stubs[0])); i++) {
         void *p = (void *)(base + stubs[i].off);
         PrivLog([NSString stringWithFormat:@"STUBBYTES %@ %@", @(stubs[i].label), HexBytes((const uint8_t *)p, 16, NO)]);
+    }
+    // 直探内部函数：c454（建/取硬件上下文）与 c934（状态检查）
+    void *(*c454)(void) = (void *(*)(void))(void *)(base - 0xF718);
+    void *(*c934)(void *) = (void *(*)(void *))(void *)(base - 0xF238);
+    void *ctx = c454();
+    PrivLog([NSString stringWithFormat:@"直调 c454()=%p", ctx]);
+    if (ctx) {
+        PrivLog([NSString stringWithFormat:@"c454 对象前64字节 %@", HexBytes((const uint8_t *)ctx, 64, NO)]);
+        uint32_t first = 0; memcpy(&first, ctx, 4);
+        PrivLog([NSString stringWithFormat:@"c454 对象首字=%u（Open 内部要求 ==51/0x33）", first]);
+        void *st = c934(ctx);
+        PrivLog([NSString stringWithFormat:@"直调 c934(ctx)=%p", st]);
+    }
+    // query000 stub 直调
+    int (*q000)(void) = (int (*)(void))(void *)(base + 0x3087494);
+    PrivLog([NSString stringWithFormat:@"直调 query000()=%d", q000()]);
+    // dump c454..c9d8 区域机器码
+    {
+        const uint8_t *rg = (const uint8_t *)(base - 0xF86C);
+        NSMutableString *hex = [NSMutableString stringWithString:@""];
+        for (int i = 0; i < 0x900; i += 32) {
+            for (int j = 0; j < 32; j++)
+                [hex appendFormat:@"%02x", rg[i + j]];
+            [hex appendString:@"\n"];
+        }
+        PrivLog([NSString stringWithFormat:@"----- c454 区域 dump（基址 %#llx）-----\n%@", (unsigned long long)(base - 0xF86C), hex]);
     }
     // 直接调用分配器 stub（对照 Open 内部行为）
     void *(*allocStub)(uint64_t, uint64_t) = (void *(*)(uint64_t, uint64_t))(void *)(base + 0x30877A4);

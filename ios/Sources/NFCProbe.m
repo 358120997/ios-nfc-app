@@ -4,7 +4,7 @@
 #import <mach-o/dyld.h>
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
-#import <Security/Security.h>
+#import <Security/SecTask.h>
 #include <sys/types.h>
 // iOS SDK 无 <sys/codesign.h>，直接声明 libSystem 导出的 csops
 #ifndef CS_OPS_STATUS

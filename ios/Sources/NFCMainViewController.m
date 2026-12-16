@@ -66,8 +66,8 @@ static NSString *NFCFormatHex(NSData *data, BOOL colon) {
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
     self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.tableView.registerClass([UITableViewCell class]
-        forCellReuseIdentifier:@"cell"];
+    [self.tableView registerClass:[UITableViewCell class]
+            forCellReuseIdentifier:@"cell"];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         self.scanButton, self.statusLabel, self.probeButton, self.tableView]];
